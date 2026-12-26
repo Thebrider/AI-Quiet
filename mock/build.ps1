@@ -8,7 +8,7 @@ $oldTmp = $env:TMP
 $oldTemp = $env:TEMP
 try {
     $env:TMP = $env:TEMP = $PSScriptRoot
-    & "$framework\csc.exe" /nologo /target:winexe /platform:x64 /codepage:65001 /optimize+ "/out:$PSScriptRoot\VoiceMock.exe" "/r:$wpf\PresentationFramework.dll" "/r:$wpf\PresentationCore.dll" "/r:$wpf\WindowsBase.dll" "/r:$wpf\UIAutomationTypes.dll" /r:System.Xaml.dll "$PSScriptRoot\VoiceMock.cs"
+    & "$framework\csc.exe" /nologo /target:winexe /platform:x64 /codepage:65001 /optimize+ "/out:$PSScriptRoot\VoiceMock.exe" "/r:$wpf\PresentationFramework.dll" "/r:$wpf\PresentationCore.dll" "/r:$wpf\WindowsBase.dll" "/r:$wpf\UIAutomationTypes.dll" "/r:$wpf\UIAutomationProvider.dll" /r:System.Xaml.dll "$PSScriptRoot\VoiceMock.cs"
     if ($LASTEXITCODE -ne 0) { throw 'Mock compilation failed' }
 }
 finally {

@@ -121,24 +121,27 @@ namespace AIQuiet
             State(c,true,true,"begin");
             return l;
         }
-        static void HermesCycle(string mode,string idle,string recording,string ending)
+        static void HermesCycle(string mode,string idle,string recording,string ending,string portableClass=null)
         {
-            Run("Hermes "+mode+" "+(ending==null ? "direct stop" : "transcription"),"--"+mode,(c,r)=>{
-                var d=new Dictation(c.Window, Client.Hermes);
+            bool portable=portableClass!=null;
+            string args="--"+mode+(portable ? " --class="+portableClass : "");
+            Run((portable ? "Portable Hermes " : "Hermes ")+mode+" "+(ending==null ? "direct stop" : "transcription"),args,(c,r)=>{
+                var d=new Dictation(c.Window,Client.Hermes,portable);
                 var button=Desktop.Id(r,"dictation");
                 Assert(button.Current.Name==idle,"Wrong idle label");
                 WaitFor(()=>d.Read()==Phase.Idle,"Hermes idle not detected");
+                if(portable) Assert(button.Current.ClassName==portableClass && d.Available,"Wrong portable mic control");
                 Invoke(r,"dictation");
                 WaitFor(()=>button.Current.Name==recording,"Unexpected recording label");
                 WaitFor(()=>d.Read()==Phase.Recording,"Hermes recording not detected");
-                Assert(new Dictation(c.Window, Client.Hermes).Read()==Phase.Recording,"Late arrival during recording");
+                Assert(new Dictation(c.Window,Client.Hermes,portable).Read()==Phase.Recording,"Late arrival during recording");
                 var l=StartLease(c);
                 Invoke(r,"dictation");
                 if(ending!=null)
                 {
                     WaitFor(()=>button.Current.Name==ending,"Unexpected transcription label");
                     WaitFor(()=>d.Read()==Phase.Ending,"Hermes ending not detected");
-                    Assert(new Dictation(c.Window, Client.Hermes).Read()==Phase.Ending,"Late arrival during transcription");
+                    Assert(new Dictation(c.Window,Client.Hermes,portable).Read()==Phase.Ending,"Late arrival during transcription");
                 }
                 else
                 {
@@ -149,6 +152,17 @@ namespace AIQuiet
                 l.End();
                 State(c,false,false,"Hermes stopped");
                 WaitFor(()=>button.Current.Name==idle && d.Read()==Phase.Idle,"Hermes idle after stop",2500);
+            });
+        }
+        static void PortableRejects(string mode,string name,string className)
+        {
+            string args="--"+mode+(className=="Button" ? "" : " --class="+className);
+            Run("Portable Hermes ignores "+className+" / "+name,args,(c,r)=>{
+                var button=Desktop.Id(r,"dictation");
+                Assert(button.Current.Name==name && button.Current.ClassName==className,"Wrong negative control");
+                var d=new Dictation(c.Window,Client.Hermes,true);
+                Assert(d.Read()==Phase.Missing && !d.Available,"Unrelated portable control matched dictation");
+                State(c,false,false,"unrelated portable control");
             });
         }
         static void UnrelatedButton(string mode,string name)
@@ -306,6 +320,24 @@ namespace AIQuiet
             HermesCycle("portal-en","Dictate","Turn off dictation",null);
             HermesCycle("classic-ru","Голосовая диктовка","Остановить диктовку","Расшифровка диктовки");
             HermesCycle("classic-en","Voice dictation","Stop dictation","Transcribing dictation");
+            HermesCycle("portal-ru","Диктовать","Выключить диктовку",null,"portal-composer-mic");
+            HermesCycle("classic-en","Voice dictation","Stop dictation","Transcribing dictation","composer-control-size");
+            Run("Portable Hermes pressed state with unchanged label","--portal-en --class=toggle",(c,r)=>{
+                var d=new Dictation(c.Window,Client.Hermes,true);
+                var b=Desktop.Id(r,"dictation");
+                var toggle=(TogglePattern)b.GetCurrentPattern(TogglePattern.Pattern);
+                Assert(d.Read()==Phase.Idle && b.Current.Name=="Dictate","Missing idle toggle");
+                toggle.Toggle();
+                WaitFor(()=>d.Read()==Phase.Recording && b.Current.Name=="Dictate","Pressed state not detected");
+                var l=StartLease(c);
+                toggle.Toggle();
+                WaitFor(()=>d.Read()==Phase.Idle,"Toggle off not detected");
+                l.End();
+                State(c,false,false,"restored after toggle");
+            });
+            PortableRejects("portal-ru","Диктовать","Button");
+            PortableRejects("portal-ru","Диктовать","portal-composer-mic-extra");
+            PortableRejects("other-en","Voice options","portal-composer-mic");
             UnrelatedButton("other-ru","Голос");
             UnrelatedButton("other-en","Voice options");
             for(int i=0;i<8;i++) InvokeLayout((i&4)!=0,(i&2)!=0,(i&1)!=0);

@@ -50,7 +50,7 @@ namespace AIQuiet
 
     enum Phase { Missing, Idle, Starting, Recording, Ending }
 
-    // Match the composer's own controls inside an already verified desktop window.
+    // A nonstandard Hermes window still needs positive evidence from its composer.
     sealed class Dictation
     {
         readonly IntPtr window;
@@ -63,6 +63,30 @@ namespace AIQuiet
         internal IntPtr Window { get {return window;} }
         internal bool Alive { get {return Desktop.Owner(window) == pid;} }
         internal readonly Client App;
+        internal readonly bool Portable, ByAudio;
+        internal readonly string Image;
+        internal readonly CaptureEdge Edge=new CaptureEdge();
+
+        // Shared by foreground detection and diagnostics. Do not let a UI
+        // match loosen process identification for other windows or clients.
+        internal static Dictation Open(IntPtr w) {return Refresh(w,null);}
+        internal static Dictation Refresh(IntPtr w,Dictation previous)
+        {
+            uint owner=Desktop.Owner(w);
+            if(owner==0) return null;
+            string image;
+            Client app=CaptureProbe.Identify(owner,out image);
+            bool portable=app==Client.Other && HermesPath.Allowed(image);
+            if(portable) app=Client.Hermes;
+            if(app!=Client.Codex && app!=Client.Hermes) return null;
+            if(app!=Client.Hermes) image=null;
+            if(previous!=null && previous.window==w && previous.pid==owner && previous.App==app &&
+               previous.Portable==portable && String.Equals(previous.Image,image,StringComparison.OrdinalIgnoreCase) &&
+               previous.ByAudio==HermesAudio.SameImage(image,HermesAudio.Selected))
+                return previous;
+            var result=new Dictation(w,app,portable,image);
+            return result.pid==owner && result.Alive ? result : null;
+        }
         static readonly Dictionary<string, Phase> codexLabels = new Dictionary<string, Phase> {
             {"Диктовать", Phase.Idle}, {"Dictate", Phase.Idle},
             {"Запуск диктовки; нажмите, чтобы отменить", Phase.Starting},
@@ -97,22 +121,48 @@ namespace AIQuiet
             return new AndCondition(type,new OrCondition(names.ToArray()));
         }
         internal Dictation(IntPtr w) : this(w,Client.Codex) {}
-        internal Dictation(IntPtr w, Client client)
+        internal Dictation(IntPtr w, Client client, bool portable=false, string image=null)
         {
             if (client!=Client.Codex && client!=Client.Hermes) throw new ArgumentException("client");
             App=client;
             window = w;
             pid = Desktop.Owner(w);
-            root = El.FromHandle(w);
+            Portable=portable;
+            Image=image;
+            ByAudio=HermesAudio.SameImage(image,HermesAudio.Selected);
+            if(!ByAudio) root = El.FromHandle(w);
+        }
+        internal static bool PortableButton(string style,string name)
+        {
+            if(String.IsNullOrEmpty(style) || String.IsNullOrEmpty(name) || !hermesLabels.ContainsKey(name))
+                return false;
+            string[] classes=style.Split((char[])null,StringSplitOptions.RemoveEmptyEntries);
+            if(Array.IndexOf(classes,"portal-composer-mic")>=0) return true;
+            if(name=="Dictate" || name=="Диктовать" || name=="Turn off dictation" || name=="Выключить диктовку")
+                return false;
+            return Array.IndexOf(classes,"portal-dictation")>=0 || Array.IndexOf(classes,"composer-control-size")>=0;
         }
         Phase Classify(El b)
         {
             Phase result;
             var labels=App==Client.Hermes ? hermesLabels : codexLabels;
-            return b != null && labels.TryGetValue(b.Current.Name, out result) ? result : Phase.Missing;
+            if(b==null) return Phase.Missing;
+            string name=b.Current.Name;
+            if(!labels.TryGetValue(name,out result)) return Phase.Missing;
+            if(Portable)
+            {
+                if(!PortableButton(b.Current.ClassName,name)) return Phase.Missing;
+                // Some wrappers expose the pressed state but keep the idle label.
+                if(result==Phase.Idle && ToggleState.On.Equals(
+                    b.GetCurrentPropertyValue(TogglePattern.ToggleStateProperty,true))) return Phase.Recording;
+            }
+            return result;
         }
+        // Called only for a classified button. Classify already checked the
+        // stronger portable rule, including on each read of a cached element.
         bool IsComposer(El b)
         {
+            if(Portable) return true;
 #if TEST
             if (b.Current.AutomationId == "dictation") return true;
 #endif
@@ -135,9 +185,9 @@ namespace AIQuiet
             foreach (El b in parent.FindAll(TreeScope.Descendants,App==Client.Hermes ? hermesButtons : codexButtons))
             {
                 Phase code = Classify(b);
-                if (b.Current.IsOffscreen && code == Phase.Idle) continue;
+                if (code==Phase.Missing || b.Current.IsOffscreen && (code==Phase.Idle || Portable && Last==Phase.Missing)) continue;
                 if (!IsComposer(b)) continue;
-                if (code != Phase.Missing && (result==Phase.Missing || code==Phase.Recording || result==Phase.Idle && code!=Phase.Idle)) { best = b; result = code; }
+                if (result==Phase.Missing || code==Phase.Recording || result==Phase.Idle && code!=Phase.Idle) { best = b; result = code; }
                 if (result == Phase.Recording) break;
             }
             if (best != null)
@@ -150,6 +200,7 @@ namespace AIQuiet
         }
         internal Phase Read()
         {
+            if(ByAudio) return Phase.Missing;
             try
             {
                 if (button != null)
@@ -180,6 +231,7 @@ namespace AIQuiet
         // The icon itself is an Image, one level below the actual button.
         internal bool Hit(int x, int y)
         {
+            if(ByAudio) return false;
             try {
                 var point = new Point(x,y);
                 if (button != null && Last == Phase.Idle) {
@@ -204,7 +256,7 @@ namespace AIQuiet
             } catch (Exception) {}
             return false;
         }
-        internal bool Available {get {return button!=null && button.Current.IsEnabled;} }
+        internal bool Available {get {return button!=null && button.Current.IsEnabled && !button.Current.IsOffscreen;} }
         internal bool CenterHit()
         {
             if (button == null) return false;

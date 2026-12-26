@@ -9,10 +9,22 @@ namespace AIQuiet
         long quietSince=-1;
         internal bool Started, Captured;
         readonly Client app;
-        internal Completion(Client app=Client.Codex) { this.app=app; }
+        readonly bool byAudio;
+        internal Completion(Client app=Client.Codex,bool byAudio=false)
+        {
+            this.app=app;
+            this.byAudio=byAudio;
+        }
         internal bool Finished(Phase phase, int audio, bool alive, bool held, long elapsed)
         {
             if (audio==1) Captured=true;
+            if (byAudio)
+            {
+                // A renderer can keep capturing after its window disappears.
+                if (audio==1 || audio<0 && alive) {quietSince=-1;return false;}
+                if (quietSince<0) quietSince=elapsed;
+                return elapsed-quietSince>=500;
+            }
             // Hermes can keep a separate wake-word stream open indefinitely.
             // Its confirmed off switch is authoritative, even with that stream.
             bool hermes=app==Client.Hermes;
@@ -44,7 +56,7 @@ namespace AIQuiet
         internal Take(Dictation source,bool clicked)
         {
             Source=source;
-            Done=new Completion(source.App){Started=!clicked};
+            Done=new Completion(source.App,source.ByAudio){Started=!clicked,Captured=source.ByAudio};
         }
     }
 
@@ -63,7 +75,7 @@ namespace AIQuiet
         IntPtr focus;
         bool down;
         string origin;
-        Client current;
+        string selection;
         bool captured;
         int firstMs;
 
@@ -77,7 +89,8 @@ namespace AIQuiet
                 return;
             }
             start=Desktop.Now;
-            origin=source.App+(clicked ? Ui.Text(" · button"," · кнопка") : Ui.Text(" · dictation"," · диктовка"));
+            origin=source.App+(source.ByAudio ? Ui.Text(" · mic mode"," · по микрофону") :
+                               clicked ? Ui.Text(" · button"," · кнопка") : Ui.Text(" · dictation"," · диктовка"));
             captured=false;
             InSession=true;
             State=Ui.Text("Checking Discord","Проверяю Discord");
@@ -101,8 +114,9 @@ namespace AIQuiet
                 Take t=takes[i];
                 bool alive=t.Source.Alive;
                 Phase p=alive ? t.Source.Read() : Phase.Missing;
-                int result=audio.Read(t.Source.App);
-                bool finished=t.Done.Finished(p,result,alive,Desktop.PrimaryDown(),Desktop.Now-t.Began);
+                int result=audio.Read(t.Source.App,t.Source.Image);
+                bool cancelled=t.Source.ByAudio && !HermesAudio.SameImage(t.Source.Image,HermesAudio.Selected);
+                bool finished=cancelled || t.Done.Finished(p,result,alive,!t.Source.ByAudio && Desktop.PrimaryDown(),Desktop.Now-t.Began);
                 captured|=t.Done.Captured;
                 if (finished) takes.RemoveAt(i);
             }
@@ -134,28 +148,39 @@ namespace AIQuiet
             if (Paused) { State=Ui.Text("Paused","Приостановлено"); focus=IntPtr.Zero;source=null;return 160; }
             IntPtr fg=Desktop.GetForegroundWindow();
             long now=Desktop.Now;
-            if (fg!=focus || now>=nextFocus)
+            if (fg!=focus || now>=nextFocus || selection!=HermesAudio.Selected)
             {
-                uint pid=Desktop.Owner(fg);
-                current=pid!=0 ? CaptureProbe.Identify(pid) : Client.Other;
+                selection=HermesAudio.Selected;
+                var next=Dictation.Refresh(fg,fg==focus ? source : null);
+                if(next!=source) down=false;
+                source=next;
                 nextFocus=now+1800;
-                bool supported=current==Client.Codex || current==Client.Hermes;
-                if (!supported || fg!=focus || source==null || !source.Alive || source.App!=current)
-                {
-                    source=null;
-                    if (supported) source=new Dictation(fg,current);
-                    down=false;
-                }
                 focus=fg;
             }
             if (source==null) { Ready(Ui.Text("Waiting for Codex or Hermes","Жду Codex или Hermes")); return 40; }
             foreach (Take t in takes)
                 if (t.Source.Window==fg && t.Source.Alive) return 32;
+            if (source.ByAudio)
+            {
+                if (now<source.NextCheck) return 20;
+                source.NextCheck=now+110;
+                int state=audio.Read(Client.Hermes,source.Image);
+                if (source.Edge.Began(state) && Desktop.GetForegroundWindow()==fg && source.Alive &&
+                    HermesAudio.SameImage(source.Image,HermesAudio.Selected))
+                {
+                    Begin(false);
+                    return 10;
+                }
+                Ready(state<0 ? Ui.Text("Hermes · capture unavailable","Hermes · сеанс недоступен") :
+                      state==1 ? Ui.Text("Hermes · mic already active","Hermes · микрофон уже занят") :
+                      Ui.Text("Hermes · waiting for capture","Hermes · жду начала записи"));
+                return 25;
+            }
             bool pressed=Desktop.PrimaryDown();
             bool edge=pressed && !down;
             down=pressed;
             Desktop.Pos pt;
-            if (edge && Desktop.Pointer(out pt) && source.Hit(pt.x,pt.y))
+            if (edge && Desktop.Pointer(out pt) && source.Hit(pt.x,pt.y) && Desktop.GetForegroundWindow()==fg && source.Alive)
             {
                 Begin(true);
                 return 10;
@@ -163,13 +188,14 @@ namespace AIQuiet
             if (now>=source.NextCheck)
             {
                 Phase p=source.Read();
-                if (p==Phase.Starting || p==Phase.Recording)
+                if ((p==Phase.Starting || p==Phase.Recording) && (!source.Portable || source.Available) &&
+                    Desktop.GetForegroundWindow()==fg && source.Alive)
                 {
                     Begin(false);
                     return 10;
                 }
                 source.NextCheck=now+(p==Phase.Missing ? 850 : 110);
-                Ready(current+(p==Phase.Missing ? Ui.Text(" · waiting for mic button"," · жду кнопку") : Ui.Text(" · ready for dictation"," · готов к диктовке")));
+                Ready(source.App+(p==Phase.Missing ? Ui.Text(" · waiting for mic button"," · жду кнопку") : Ui.Text(" · ready for dictation"," · готов к диктовке")));
             }
             return 12;
         }

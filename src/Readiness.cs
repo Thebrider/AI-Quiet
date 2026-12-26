@@ -9,7 +9,7 @@ namespace AIQuiet
     {
         static string ClientStatus(Client expected, params string[] names)
         {
-            bool found=false, recognized=false;
+            bool found=false, recognized=false, portable=false;
             foreach(string name in names)
             foreach(Process p in Process.GetProcessesByName(name))
             using(p)
@@ -19,13 +19,23 @@ namespace AIQuiet
                     uint pid=(uint)p.Id;
                     if(p.MainWindowHandle==IntPtr.Zero) continue;
                     found=true;
-                    if(CaptureProbe.Identify(pid)!=expected) continue;
-                    recognized=true;
                     foreach(IntPtr w in Desktop.Windows(pid))
                     {
-                        var ui=new Dictation(w,expected);
+                        var ui=Dictation.Open(w);
+                        if(ui==null || ui.App!=expected) continue;
+                        if(ui.ByAudio)
+                        {
+                            using(var audio=new CaptureProbe())
+                            {
+                                int state=audio.Read(Client.Hermes,ui.Image);
+                                if(state<0) return Ui.Text("Mic mode · session unavailable","По микрофону · сеанс недоступен");
+                                return state==1 ? Ui.Text("Mic mode · mic in use","По микрофону · микрофон занят") :
+                                    Ui.Text("Mic mode · waiting for capture","По микрофону · жду начала записи");
+                            }
+                        }
+                        if(ui.Portable) portable=true; else recognized=true;
                         Phase phase=ui.Read();
-                        if(phase==Phase.Recording || phase==Phase.Starting)
+                        if((phase==Phase.Recording || phase==Phase.Starting) && (!ui.Portable || ui.Available))
                             return Ui.Text("Dictating","Идёт диктовка");
                         if(phase==Phase.Idle && ui.Available)
                             return Ui.Text("Mic button detected","Кнопка диктовки найдена");
@@ -33,7 +43,14 @@ namespace AIQuiet
                 }
                 catch(Exception) { }
             }
+            if(portable && HermesAudio.Selected!=null) return Ui.Text(
+                "Different build. Turn Hermes mic mode off and back on.",
+                "Другая сборка. Сними и снова поставь галочку «По микрофону Hermes».");
+            if(portable) return Ui.Text("No button. Try “Hermes mic mode”","Кнопка не найдена. Попробуй „По микрофону Hermes“");
             if(recognized) return Ui.Text("Open a chat with a mic button","Открой чат с кнопкой микрофона");
+            if(found && expected==Client.Hermes) return Ui.Text(
+                "Window unavailable. Check access and AIQUIET_HERMES_EXE.",
+                "Окно недоступно. Проверь права и путь AIQUIET_HERMES_EXE.");
             return found ? Ui.Text("Unrecognized desktop build","Сборка не распознана") :
                            Ui.Text("No desktop window","Окно не найдено");
         }
@@ -50,7 +67,7 @@ namespace AIQuiet
             else status=call.Mode+Ui.Text(" · Voice controls found"," · Кнопки связи найдены");
             sb.AppendLine("Discord — "+status);
             if(call!=null && call.Stream) sb.AppendLine(Ui.Text("Discord audio · ","Звук Discord · ")+DiscordOutput.Inspect());
-            sb.AppendLine("Hermes — "+ClientStatus(Client.Hermes,"Hermes","Hermes Agent","Hermes Desktop","Hermes Light","hermes-canary","hermes-light-canary"));
+            sb.AppendLine("Hermes — "+ClientStatus(Client.Hermes,HermesPath.Names));
             sb.Append("Codex — "+ClientStatus(Client.Codex,"ChatGPT"));
             return sb.ToString();
         }

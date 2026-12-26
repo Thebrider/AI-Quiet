@@ -14,6 +14,9 @@ namespace AIQuiet
     // Neither a bare "hermes.exe" (also the CLI) nor electron.exe identifies it.
     internal static class HermesPath
     {
+        internal static readonly string[] Names = { "Hermes","Hermes Agent","Hermes Desktop",
+            "Hermes Light","hermes-canary","hermes-light-canary" };
+
         private static readonly string configured = Environment.GetEnvironmentVariable("AIQUIET_HERMES_EXE");
         private static readonly HashSet<string> locations = BuildLocations(
             configured,
@@ -31,20 +34,22 @@ namespace AIQuiet
             "Hermes Canary", "Hermes Agent Canary", "Hermes Light Canary"
         };
 
-        // product-identity.cjs gives the stable bundled/Store and Light builds
-        // different exe names. The Canary exe name uses the CLI-style suffix.
+        // This is only a shortlist. A name alone never starts a recording.
         private static bool Candidate(string path)
         {
             if (String.IsNullOrEmpty(path) || path.Length < 4 || path[1] != ':' ||
                 path[2] != '\\' || !Char.IsLetter(path[0]) || path.IndexOf(':', 2) >= 0)
                 return false;
-            return path.EndsWith(@"\Hermes.exe", StringComparison.OrdinalIgnoreCase) ||
-                   path.EndsWith(@"\Hermes Desktop.exe", StringComparison.OrdinalIgnoreCase) ||
-                   path.EndsWith(@"\Hermes Agent.exe", StringComparison.OrdinalIgnoreCase) ||
-                   path.EndsWith(@"\Hermes Light.exe", StringComparison.OrdinalIgnoreCase) ||
-                   path.EndsWith(@"\hermes-canary.exe", StringComparison.OrdinalIgnoreCase) ||
-                   path.EndsWith(@"\hermes-light-canary.exe", StringComparison.OrdinalIgnoreCase);
+            foreach(string name in Names)
+                if(path.EndsWith(@"\"+name+".exe", StringComparison.OrdinalIgnoreCase)) return true;
+            return false;
         }
+
+        internal static bool Allowed(string path, string choice, HashSet<string> paths)
+        {
+            return Candidate(path) && (String.IsNullOrWhiteSpace(choice) || paths.Contains(path));
+        }
+        internal static bool Allowed(string path) { return Allowed(path,configured,locations); }
 
         internal static HashSet<string> BuildLocations(string configured, string home,
             string profile, string localData, string programFiles)
@@ -133,7 +138,7 @@ namespace AIQuiet
         // Only accept sessions belonging to the expected desktop client.
         // Never interpret -1 as a request to unmute the user.
         public int Read() { return Read(Client.Codex); }
-        internal int Read(Client expected)
+        internal int Read(Client expected, string image=null)
         {
             if (expected!=Client.Codex && expected!=Client.Hermes) return -1;
             if (disposed || Thread.CurrentThread.GetApartmentState() != ApartmentState.MTA)
@@ -141,12 +146,12 @@ namespace AIQuiet
             try
             {
                 if (clock.ElapsedMilliseconds >= refreshAt) Refresh();
-                bool unknown = partial;
+                bool unknown = partial || managers.Count==0;
                 foreach (ISessionManager manager in managers)
                 {
                     try
                     {
-                        int result = Scan(manager,expected);
+                        int result = Scan(manager,expected,image);
                         if (result > 0) return 1;
                         if (result < 0) unknown = true;
                     }
@@ -197,7 +202,7 @@ namespace AIQuiet
             finally { Release(endpoints); Release(devices); }
         }
 
-        private static int Scan(ISessionManager manager,Client expected)
+        private static int Scan(ISessionManager manager,Client expected,string image)
         {
             ISessions sessions = null;
             bool unknown = false;
@@ -221,7 +226,15 @@ namespace AIQuiet
                         // a shared stream, not the current speaker. Ignore it.
                         if (hr == 0x0889000D) continue;
                         if (hr != 0 || pid == 0) { unknown = true; continue; }
-                        Client match = Identify(pid);
+                        string path;
+                        Client match = Inspect(pid,out path,image!=null);
+                        // For a specific Hermes window even another genuine build is unrelated.
+                        if (image!=null)
+                        {
+                            if(HermesAudio.SameImage(image,path)) return 1;
+                            if(path==null) unknown=true;
+                            continue;
+                        }
                         if (match == expected) return 1;
                         if (match == Client.Unknown) unknown = true;
                     }
@@ -235,6 +248,19 @@ namespace AIQuiet
 
         internal static Client Identify(uint pid)
         {
+            string ignored;
+            return Identify(pid,out ignored);
+        }
+        internal static Client Identify(uint pid,out string image)
+        {
+            return Inspect(pid,out image,false);
+        }
+
+        // Comparing a pinned path does not require opening the Electron package
+        // or reading version metadata on every audio poll.
+        private static Client Inspect(uint pid,out string image,bool pathOnly)
+        {
+            image=null;
             IntPtr process = OpenProcess(0x1000, false, pid); // PROCESS_QUERY_LIMITED_INFORMATION
             if (process == IntPtr.Zero) return Client.Unknown;
             try
@@ -242,7 +268,8 @@ namespace AIQuiet
                 uint length=1024;
                 var path=new StringBuilder((int)length);
                 if (!QueryFullProcessImageName(process,0,path,ref length)) return Client.Unknown;
-                string exe=path.ToString();
+                string exe=image=path.ToString();
+                if(pathOnly) return Client.Other;
                 if (HermesPath.Matches(exe))
                     return Client.Hermes;
                 if (!exe.EndsWith(@"\app\ChatGPT.exe",StringComparison.OrdinalIgnoreCase)) return Client.Other;

@@ -12,7 +12,7 @@ using System.Reflection;
 [assembly: AssemblyTitle("AI Quiet")]
 [assembly: AssemblyDescription("Automatically deafen Discord during dictation in Codex and Hermes Desktop")]
 [assembly: AssemblyProduct("AI Quiet")]
-[assembly: AssemblyVersion("1.3.0.0")]
+[assembly: AssemblyVersion("1.4.0.0")]
 
 namespace AIQuiet
 {
@@ -29,7 +29,7 @@ namespace AIQuiet
         readonly string link=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup),"AIQuiet.lnk");
         string previous;
         volatile string report;
-        readonly ToolStripMenuItem diagnostics;
+        readonly ToolStripMenuItem diagnostics, micMode;
         bool leaving;
         [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr h);
         static Icon MakeIcon(Color color)
@@ -74,10 +74,15 @@ namespace AIQuiet
                     catch (Exception) { report=Ui.Text("Check failed. Restore your windows and retry.","Открой окна приложений и повтори проверку."); }
                 });
             });
+            micMode=Item(menu,Ui.Text("Hermes mic mode","По микрофону Hermes"),ToggleMicMode);
             pause=Item(menu,Ui.Text("Pause","Приостановить"),delegate{watcher.Paused=!watcher.Paused;});
             startup=Item(menu,Ui.Text("Start with Windows","Запускать вместе с Windows"),ToggleStartup);
             quit=Item(menu,Ui.Text("Exit","Выйти"),delegate { RequestExit(); });
-            menu.Opening+=delegate { startup.Checked=File.Exists(link); };
+            menu.Opening+=delegate {
+                startup.Checked=File.Exists(link);
+                micMode.Checked=HermesAudio.Selected!=null;
+                micMode.Enabled=micMode.Checked || !watcher.InSession && !leaving;
+            };
             icon.ContextMenuStrip=menu;
             icon.Icon=ready;
             icon.Text="AI Quiet";
@@ -88,6 +93,46 @@ namespace AIQuiet
             var thread=new Thread(watcher.Run){Name="AI Quiet",IsBackground=true};
             thread.SetApartmentState(ApartmentState.MTA);
             thread.Start();
+        }
+        void ToggleMicMode(object sender,EventArgs args)
+        {
+            string title=micMode.Text;
+            try
+            {
+                if(HermesAudio.Selected!=null)
+                {
+                    if(watcher.InSession && MessageBox.Show(Ui.Text(
+                        "Turn off mic mode now? This can restore your Discord microphone during a recording.",
+                        "Выключить режим сейчас? Микрофон Discord может включиться во время записи."),
+                        title,MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes) return;
+                    HermesAudio.Select(null);
+                    return;
+                }
+                var images=HermesAudio.OpenImages();
+                if(images.Count!=1)
+                {
+                    MessageBox.Show(images.Count==0 ? Ui.Text(
+                        "Open the Hermes desktop window first. Check AIQUIET_HERMES_EXE if set.",
+                        "Сначала открой окно Hermes. Если задана AIQUIET_HERMES_EXE, проверь путь.") :
+                        Ui.Text("Keep only one Hermes build open and retry.",
+                                "Оставь открытой одну сборку Hermes и попробуй снова."),title);
+                    return;
+                }
+                string image=System.Linq.Enumerable.Single(images);
+                string message=Ui.Text(
+                    "Use this mode if the dictation button is missing. In the active Hermes window, ANY new mic session can silence Discord, including a voice call. An always-open mic may prevent detection or restoration.\n\n",
+                    "Этот режим пригодится, если кнопка диктовки не найдена. В активном окне Hermes любое новое включение микрофона заглушит Discord, даже голосовой чат. Если микрофон постоянно занят, режим может не сработать или не вернуть звук.\n\n")+
+                    image+Ui.Text("\n\nSave this path locally and enable mic mode?",
+                    "\n\nСохранить этот путь на компьютере и включить режим?");
+                if(MessageBox.Show(message,title,MessageBoxButtons.YesNo,MessageBoxIcon.Question,
+                    MessageBoxDefaultButton.Button2)==DialogResult.Yes && !watcher.InSession)
+                    HermesAudio.Select(image);
+            }
+            catch(Exception)
+            {
+                MessageBox.Show(Ui.Text("Could not change mic mode. Check the local AIQuiet folder.",
+                    "Не удалось изменить режим. Проверь папку AIQuiet в LocalAppData."),title);
+            }
         }
         void ToggleStartup(object sender,EventArgs args)
         {
@@ -144,7 +189,7 @@ namespace AIQuiet
                 string message=report;
                 report=null;
                 diagnostics.Enabled=true;
-                MessageBox.Show(message,"AI Quiet 1.3.0",MessageBoxButtons.OK,MessageBoxIcon.Information);
+                MessageBox.Show(message,"AI Quiet "+Assembly.GetExecutingAssembly().GetName().Version.ToString(3),MessageBoxButtons.OK,MessageBoxIcon.Information);
             }
             if(watcher.Alarm!=null)
             {

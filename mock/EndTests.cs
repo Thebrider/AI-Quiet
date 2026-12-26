@@ -5,8 +5,10 @@ class EndTests {
  static void Check(bool f){if(!f)throw new Exception("Test "+(ok+1)+" failed");ok++;}
  [MTAThread] static int Main(){
   try {
+   Environment.SetEnvironmentVariable("AIQUIET_HERMES_EXE",null);
    CompletionTests();
    PathTests();
+   HermesTests();
    RenderTests();
    return 0;
   } catch(Exception error) {
@@ -82,6 +84,66 @@ class EndTests {
   Check(HermesPath.BuildLocations(@"F:\New Folder\electron.exe",home,profile,local,system).Count==0);
   Check(HermesPath.BuildLocations(null,null,null,null,null).Count==0);
   Console.WriteLine("Path tests passed: "+(ok-before));
+ }
+ static void HermesTests(){
+  int before=ok;
+  string normal=@"X:\Custom\Hermes.exe", other=@"Y:\Elsewhere\Hermes.exe";
+  Check(HermesPath.Allowed(normal,null,null));
+  Check(!HermesPath.Allowed(@"X:\Other\electron.exe",null,null));
+  Check(!HermesPath.Allowed(@"X:\Other\MyHermes.exe",null,null));
+  Check(!HermesPath.Allowed(@"\\host\share\Hermes.exe",null,null));
+  var allowed=HermesPath.BuildLocations(normal,null,null,null,null);
+  Check(HermesPath.Allowed(normal.ToUpperInvariant(),normal,allowed));
+  Check(!HermesPath.Allowed(other,normal,allowed));
+  Check(!HermesPath.Allowed(normal,"bad",new System.Collections.Generic.HashSet<string>()));
+  Check(Dictation.PortableButton("btn portal-composer-mic active","Диктовать"));
+  Check(Dictation.PortableButton("portal-composer-mic","Turn off dictation"));
+  Check(Dictation.PortableButton("composer-control-size","Voice dictation"));
+  Check(Dictation.PortableButton("inline-flex portal-dictation","Остановить диктовку"));
+  Check(!Dictation.PortableButton("inline-flex","Stop dictation"));
+  Check(!Dictation.PortableButton("portal-composer-mic-options","Dictate"));
+  Check(!Dictation.PortableButton("portal-composer-mic","Voice options"));
+  Check(!Dictation.PortableButton("button-composer","Диктовать"));
+  Check(!Dictation.PortableButton("composer-control-size","Dictate"));
+  Check(!Dictation.PortableButton("portal-composer-voice-toggle","Диктовать"));
+  Check(HermesAudio.SameImage(normal,normal.ToLowerInvariant()));
+  Check(!HermesAudio.SameImage(normal,other));
+  Check(!HermesAudio.SameImage(null,null));
+  var edge=new CaptureEdge();
+  Check(!edge.Began(1)); // A wake-word stream was already open.
+  Check(!edge.Began(1));
+  Check(!edge.Began(-1));
+  Check(!edge.Began(1));
+  Check(!edge.Began(0));
+  Check(edge.Began(1));
+  Check(!edge.Began(1));
+  Check(!edge.Began(0));
+  Check(!edge.Began(-1));
+  Check(!edge.Began(1));
+  Check(!edge.Began(0));
+  Check(edge.Began(1));
+  var take=new Completion(Client.Hermes,true);
+  Check(!take.Finished(Phase.Idle,1,true,false,0));
+  Check(!take.Finished(Phase.Missing,0,true,false,550));
+  Check(!take.Finished(Phase.Missing,1,true,false,800)); // Short gap
+  Check(!take.Finished(Phase.Missing,-1,true,false,5000));
+  Check(!take.Finished(Phase.Missing,0,true,false,5100));
+  Check(take.Finished(Phase.Missing,0,true,false,5700));
+  take=new Completion(Client.Hermes,true);
+  Check(!take.Finished(Phase.Missing,1,false,false,0)); // Window hidden, audio still alive
+  Check(!take.Finished(Phase.Missing,-1,false,false,1000));
+  Check(take.Finished(Phase.Missing,-1,false,false,1550));
+  string file=System.IO.Path.Combine(System.IO.Path.GetTempPath(),Guid.NewGuid().ToString("N")+".txt");
+  try{
+   Check(HermesAudio.Load(file)==null);
+   HermesAudio.Save(file,normal);
+   Check(HermesAudio.Load(file)==normal);
+   System.IO.File.WriteAllText(file,@"X:\Custom\electron.exe");
+   Check(HermesAudio.Load(file)==null);
+   HermesAudio.Save(file,null);
+   Check(!System.IO.File.Exists(file));
+  }finally{System.IO.File.Delete(file);}
+  Console.WriteLine("Hermes compatibility tests passed: "+(ok-before));
  }
  sealed class Sink : DiscordOutput.Stream {
   internal bool Silent,Fail;

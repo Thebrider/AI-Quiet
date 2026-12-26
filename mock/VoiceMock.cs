@@ -1,6 +1,7 @@
 using System;
 using System.Windows;
 using System.Windows.Automation;
+using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Threading;
@@ -50,9 +51,32 @@ internal sealed class VoiceMock : Window
         }
     }
 
+    // Expose the web composer's UIA class while keeping the native Invoke pattern.
+    sealed class ComposerButton : Button
+    {
+        readonly string className;
+        internal ComposerButton(string name) { className = name; }
+        protected override AutomationPeer OnCreateAutomationPeer() { return new Peer(this); }
+
+        sealed class Peer : ButtonAutomationPeer
+        {
+            internal Peer(ComposerButton button) : base(button) { }
+            protected override string GetClassNameCore() { return ((ComposerButton)Owner).className; }
+        }
+    }
+
     readonly CheckBox mute = Identify(new CheckBox(), "user-panel-mute", "Выключить микрофон");
     readonly DeafenButton deafen = Identify(new DeafenButton(), "user-panel-deafen", "Выключить звук");
-    readonly Button dictation = new Button();
+    sealed class DictationSwitch : CheckBox
+    {
+        protected override AutomationPeer OnCreateAutomationPeer() { return new Peer(this); }
+        sealed class Peer : CheckBoxAutomationPeer
+        {
+            internal Peer(DictationSwitch button) : base(button) { }
+            protected override string GetClassNameCore() {return "portal-composer-mic";}
+        }
+    }
+    readonly System.Windows.Controls.Primitives.ButtonBase dictation;
     readonly DispatcherTimer finish = new DispatcherTimer();
     bool priorMute;
     int step;
@@ -134,8 +158,10 @@ internal sealed class VoiceMock : Window
         }
     }
 
-    VoiceMock(bool muted, bool deaf, bool offline, bool late, string[] labels, string layout)
+    VoiceMock(bool muted, bool deaf, bool offline, bool late, string[] labels, string layout, string buttonClass)
     {
+        if(buttonClass=="toggle") dictation=new DictationSwitch();
+        else dictation = buttonClass == null ? new Button() : new ComposerButton(buttonClass);
         Title = "VoiceMock.UIA";
         Width = 400;
         Height = 240;
@@ -202,6 +228,7 @@ internal sealed class VoiceMock : Window
     {
         Identify(dictation, "dictation", labels[0]);
         root.Children.Add(Identify(new GroupBox { Content = dictation }, "composer", "Composer"));
+        if(dictation is DictationSwitch) return;
         finish.Interval = TimeSpan.FromSeconds(1);
         finish.Tick += delegate {
             finish.Stop();
@@ -222,17 +249,19 @@ internal sealed class VoiceMock : Window
         try
         {
             int seconds = 90;
+            string buttonClass = null;
             string layout = Array.Find(args, arg => arg=="--fullscreen-ru" || arg=="--fullscreen-en" ||
                                                    arg=="--legacy-ru" || arg=="--legacy-en");
             foreach (var arg in args)
                 if (arg.StartsWith("--seconds="))
                     seconds = Math.Min(115,Math.Max(1,Int32.Parse(arg.Substring(10))));
+                else if (arg.StartsWith("--class=")) buttonClass = arg.Substring(8);
             using (new Timer(delegate { Environment.Exit(0); }, null, seconds*1000, Timeout.Infinite))
             {
                 var app = new Application();
                 return app.Run(new VoiceMock(Array.IndexOf(args,"--mute")>=0,
                     Array.IndexOf(args,"--deaf")>=0, Array.IndexOf(args,"--offline")>=0,
-                    Array.IndexOf(args,"--late")>=0, Labels(args), layout));
+                    Array.IndexOf(args,"--late")>=0, Labels(args), layout, buttonClass));
             }
         }
         catch (Exception ex)
