@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="216" viewBox="0 0 1120 216" role="img" aria-labelledby="name">
+  <title id="name">AI Quiet</title>
+  <defs>
+    <linearGradient id="background" x2="1" y2="0.4">
+      <stop stop-color="#101829"/><stop offset="1" stop-color="#1b2b3d"/>
+    </linearGradient>
+    <linearGradient id="wave"><stop stop-color="#375069"/><stop offset=".35" stop-color="#64e9ce"/><stop offset="1" stop-color="#64e9ce"/></linearGradient>
+    <pattern id="grid" width="20" height="20" patternUnits="userSpaceOnUse"><circle cx="10" cy="10" r="1" fill="#7faac7" opacity=".14"/></pattern>
+  </defs>
+  <rect width="1120" height="216" rx="26" fill="url(#background)"/>
+  <rect x="413" width="679" height="216" fill="url(#grid)"/>
+  <circle cx="102" cy="108" r="54" fill="#64e9ce"/>
+  <path d="M66 97v22 M84 83v50 M102 72v72 M120 90v36 M138 101v14" fill="none" stroke="#151d2c" stroke-width="12" stroke-linecap="round"/>
+  <text x="179" y="130" fill="#f3f9ff" font-family="Segoe UI,Inter,Arial,sans-serif" font-weight="700" font-size="61" letter-spacing="-2">AI Quiet</text>
+  <path d="M433 105v6 M443 102v12 M453 96v24 M463 100v16 M473 104v8 M483 94v28 M493 78v60 M503 64v88 M513 87v42 M523 98v20 M533 89v38 M543 70v76 M553 55v106 M563 73v70 M573 90v36 M583 100v16 M593 105v6 M603 101v14 M613 99v18 M623 92v32 M633 81v54 M643 91v34 M653 102v12 M663 95v26 M673 73v70 M683 60v96 M693 79v58 M703 69v78 M713 89v38 M723 99v18 M733 105v6 M743 100v16 M753 92v32 M763 88v40 M773 98v20 M783 104v8 M793 106v4 M803 105v6 M813 106v4" stroke="url(#wave)" stroke-width="5.6" stroke-linecap="round" fill="none"/>
+  <circle cx="890" cy="108" r="43" fill="#ffb64c"/>
+  <g stroke="#151d2c" stroke-width="4.3" stroke-linejoin="round" stroke-linecap="round" fill="none">
+    <path d="M871 109v-2a19 19 0 0 1 38 0v8M871 110h8v14h-4a4 4 0 0 1-4-4zM909 110h-8v14h4a4 4 0 0 0 4-4z"/>
+    <path d="M868 86l44 44" stroke="#ffb64c" stroke-width="10"/><path d="M870 88l40 40"/>
+  </g>
+  <path d="M951 108h122" stroke="#ffb64c" stroke-width="5.6" stroke-dasharray="0.1 10" stroke-linecap="round"/>
+</svg>

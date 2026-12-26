@@ -1,0 +1,31 @@
+name: Bug report / Ошибка
+description: Report a missed mute, a restore problem or another issue.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Leave out chat content, tokens and recordings.
+        Не прикладывай переписку, токены или записи голоса.
+  - type: input
+    id: versions
+    attributes:
+      label: AI Quiet, Windows, Discord, Codex or Hermes versions / Версии приложений
+    validations:
+      required: true
+  - type: input
+    id: language
+    attributes:
+      label: Interface language / Язык интерфейса
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps and expected behavior / Что ты сделал и чего ожидал
+      description: Include the initial mic and headphone states. Укажи исходное состояние микрофона и наушников.
+    validations:
+      required: true
+  - type: textarea
+    id: observed
+    attributes:
+      label: Actual result and tray status / Что произошло и что показала утилита
+    validations:
+      required: true

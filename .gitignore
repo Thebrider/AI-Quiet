@@ -1,0 +1,18 @@
+# Local artifacts
+*.exe
+*.dll
+*.pdb
+*.zip
+*.user
+*.suo
+*.log
+.vs/
+.vscode/
+.idea/
+bin/
+obj/
+dist/
+.env
+.env.*
+Thumbs.db
+Desktop.ini
