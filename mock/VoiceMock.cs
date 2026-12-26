@@ -76,7 +76,65 @@ internal sealed class VoiceMock : Window
         return new[] { "Диктовать", "Остановить диктовку", "Завершение диктовки" };
     }
 
-    VoiceMock(bool muted, bool deaf, bool offline, bool late, string[] labels)
+    Button AddAction(StackPanel root, string name, Action action = null)
+    {
+        var b = Identify(new Button(), "", name);
+        AutomationProperties.SetItemStatus(b, "request-0");
+        int requests = 0;
+        b.Click += delegate {
+            AutomationProperties.SetItemStatus(b, "request-" + (++requests));
+            if (action == null) AutomationProperties.SetItemStatus(this, "unexpected-action");
+            else action();
+        };
+        root.Children.Add(b);
+        return b;
+    }
+
+    // Both layouts are deliberately flat. Neither supplies a user-panels group,
+    // button IDs, or TogglePattern. The accessible name describes the next action.
+    void AddInvokeLayout(StackPanel root, bool fullscreen, bool ru, bool muted)
+    {
+        if (fullscreen)
+        {
+            var title = new TextBlock { Text = "Mock Stream" };
+            AutomationProperties.SetAutomationId(title, "call-header-title");
+            AutomationProperties.SetName(title, title.Text);
+            var icon = new Image { Width = 16, Height = 16 };
+            AutomationProperties.SetAutomationId(icon, "call-header-icon");
+            AutomationProperties.SetName(icon, "Mock Stream Icon");
+            root.Children.Add(title);
+            root.Children.Add(icon);
+        }
+        bool deaf = false;
+        Button mic = null, headphones = null;
+        string muteLabel = ru ? (fullscreen ? "Заглушить" : "Отключить микрофон") : "Mute";
+        string unmuteLabel = ru ? (fullscreen ? "Вкл. микрофон" : "Включить микрофон") : "Unmute";
+        string deafLabel = ru ? "Откл. звук" : "Deafen";
+        string undeafLabel = ru ? "Вкл. звук" : "Undeafen";
+        Action render = delegate {
+            Identify(mic, "", (muted || deaf) ? unmuteLabel : muteLabel);
+            if (headphones != null) Identify(headphones, "", deaf ? undeafLabel : deafLabel);
+        };
+        mic = AddAction(root, muted ? unmuteLabel : muteLabel, delegate {
+            muted = !(muted || deaf);
+            deaf = false;
+            render();
+        });
+        if (fullscreen)
+        {
+            AddAction(root, ru ? "Больше настроек микрофона" : "More Microphone Options");
+            AddAction(root, ru ? "Прекратить просмотр" : "Stop Watching");
+            AddAction(root, ru ? "Выйти из полноэкранного режима" : "Exit Full Screen");
+        }
+        else
+        {
+            headphones = AddAction(root, deafLabel, delegate { deaf = !deaf; render(); });
+            AddAction(root, ru ? "Настройки пользователя" : "User Settings");
+            AddAction(root, ru ? "Отключиться" : "Disconnect");
+        }
+    }
+
+    VoiceMock(bool muted, bool deaf, bool offline, bool late, string[] labels, string layout)
     {
         Title = "VoiceMock.UIA";
         Width = 400;
@@ -99,6 +157,15 @@ internal sealed class VoiceMock : Window
         };
         var root = new StackPanel();
         Content = root;
+        if (layout != null)
+            AddInvokeLayout(root,layout.StartsWith("--fullscreen-"),layout.EndsWith("-ru"),muted);
+        else
+            AddPanel(root, muted, deaf, offline, late);
+        AddComposer(root, labels);
+    }
+
+    void AddPanel(StackPanel root, bool muted, bool deaf, bool offline, bool late)
+    {
         var controls = new StackPanel();
         root.Children.Add(Identify(new GroupBox { Content = controls }, "user-panels", "User panels"));
         if (!offline)
@@ -129,6 +196,10 @@ internal sealed class VoiceMock : Window
         };
         deafen.Late = late;
         deafen.IsChecked = deaf;
+    }
+
+    void AddComposer(StackPanel root, string[] labels)
+    {
         Identify(dictation, "dictation", labels[0]);
         root.Children.Add(Identify(new GroupBox { Content = dictation }, "composer", "Composer"));
         finish.Interval = TimeSpan.FromSeconds(1);
@@ -151,6 +222,8 @@ internal sealed class VoiceMock : Window
         try
         {
             int seconds = 90;
+            string layout = Array.Find(args, arg => arg=="--fullscreen-ru" || arg=="--fullscreen-en" ||
+                                                   arg=="--legacy-ru" || arg=="--legacy-en");
             foreach (var arg in args)
                 if (arg.StartsWith("--seconds="))
                     seconds = Math.Min(115,Math.Max(1,Int32.Parse(arg.Substring(10))));
@@ -159,7 +232,7 @@ internal sealed class VoiceMock : Window
                 var app = new Application();
                 return app.Run(new VoiceMock(Array.IndexOf(args,"--mute")>=0,
                     Array.IndexOf(args,"--deaf")>=0, Array.IndexOf(args,"--offline")>=0,
-                    Array.IndexOf(args,"--late")>=0, Labels(args)));
+                    Array.IndexOf(args,"--late")>=0, Labels(args), layout));
             }
         }
         catch (Exception ex)

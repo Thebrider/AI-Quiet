@@ -204,6 +204,7 @@ namespace AIQuiet
             } catch (Exception) {}
             return false;
         }
+        internal bool Available {get {return button!=null && button.Current.IsEnabled;} }
         internal bool CenterHit()
         {
             if (button == null) return false;
@@ -212,13 +213,15 @@ namespace AIQuiet
         }
     }
 
-    // Restrict writes to the two user controls of the local Discord Phoenix client.
+    // A verified Discord window. Prefer native stateful controls whenever available.
     sealed class Channel
     {
         internal IntPtr Window;
         internal uint Pid;
         internal El Panel, Status, Deaf, Mic;
         internal bool Connected;
+        internal string Mode;
+        internal bool Stream { get {return Mode=="Stream";} }
         internal string Identity;
 
         internal static Channel Locate()
@@ -236,6 +239,7 @@ namespace AIQuiet
         }
         static Channel FindPanel()
         {
+            Channel fallback=null;
             foreach (Process proc in Process.GetProcessesByName("Discord"))
             using (proc)
             {
@@ -246,11 +250,13 @@ namespace AIQuiet
                     foreach (IntPtr w in Desktop.Windows((uint)proc.Id))
                     {
                         Channel result=Open(w);
-                        if (result!=null) return result;
+                        if (result==null) continue;
+                        if (result.Connected && !result.Stream) return result;
+                        if (fallback==null || result.Connected) fallback=result;
                     }
                 } catch (Exception) {}
             }
-            return null;
+            return fallback;
         }
         internal static bool Running()
         {
@@ -261,16 +267,116 @@ namespace AIQuiet
         internal static Channel Open(IntPtr w)
         {
             El app=El.FromHandle(w);
+            string windowClass=app.Current.ClassName;
 #if !TEST
-            if (app.Current.ClassName != "Zed::Window") return null;
+            if (windowClass!="Zed::Window" && windowClass!="Chrome_WidgetWin_1") return null;
 #endif
-            El panel=Desktop.Id(app,"user-panels");
-            if (panel == null) return null;
-            var c=new Channel { Window=w, Pid=Desktop.Owner(w), Panel=panel };
-            if (!c.Refresh()) return null;
-            return c;
+            var c=new Channel { Window=w, Pid=Desktop.Owner(w) };
+            if (app.Current.ProcessId!=c.Pid) return null;
+            if (windowClass!="Chrome_WidgetWin_1")
+            {
+                c.Panel=Desktop.Id(app,"user-panels");
+                if (c.Panel!=null)
+                {
+                    c.Mode="Phoenix";
+                    return c.Refresh() ? c : null;
+                }
+            }
+            c.Panel=app;
+            if (windowClass!="Chrome_WidgetWin_1" && Desktop.Id(app,"call-header-title")!=null)
+                c.Mode="Stream";
+            else if (windowClass!="Zed::Window") c.Mode="Classic";
+            else return null;
+            return c.Refresh() ? c : null;
         }
         static string Stamp(El e) { return String.Join(".",e.GetRuntimeId()); }
+
+        static readonly string[] MuteOff={"Mute","Mute microphone","Заглушить","Выключить микрофон","Отключить микрофон","Откл. микрофон"};
+        static readonly string[] MuteOn={"Unmute","Unmute microphone","Вкл. микрофон","Включить микрофон","Снять заглушение","Разглушить"};
+        static readonly string[] DeafenOff={"Deafen","Откл. звук","Отключить звук","Выключить звук","Отключить наушники"};
+        static readonly string[] DeafenOn={"Undeafen","Вкл. звук","Включить звук","Включить наушники"};
+        static readonly string[] Settings={"User Settings","Настройки пользователя","Настройки пользователя Discord"};
+        static readonly string[] Disconnect={"Disconnect","Disconnect Call","Отключиться","Завершить звонок"};
+        static readonly string[] Fullscreen={"Exit Full Screen","Exit Fullscreen","Выйти из полноэкранного режима"};
+        static readonly string[] Watching={"Stop Watching","Stop Watching Stream","Прекратить просмотр","Перестать смотреть"};
+        static readonly string[] MicOptions={"More Microphone Options","Больше настроек микрофона","Дополнительные настройки микрофона"};
+        static bool In(string name, string[] labels)
+        {
+            foreach (var label in labels) if (String.Equals(name,label,StringComparison.OrdinalIgnoreCase)) return true;
+            return false;
+        }
+        static Condition Filter(params string[][] labels)
+        {
+            var names=new List<Condition>();
+            foreach(var group in labels)
+                foreach(string label in group)
+                    names.Add(new PropertyCondition(El.NameProperty,label,PropertyConditionFlags.IgnoreCase));
+            return new AndCondition(new OrCondition(names.ToArray()),
+                 new OrCondition(new PropertyCondition(El.ControlTypeProperty,ControlType.Button),
+                                 new PropertyCondition(El.ControlTypeProperty,ControlType.CheckBox)));
+        }
+        static readonly Condition StreamControls=Filter(MuteOff,MuteOn,MicOptions,Watching,Fullscreen);
+        static readonly Condition ClassicControls=Filter(MuteOff,MuteOn,DeafenOff,DeafenOn,Settings,Disconnect);
+        // Full-screen Phoenix removes user-panels entirely. Only act on a
+        // recognized stream toolbar with both call header and viewing controls.
+        bool ReadStream()
+        {
+            var title=Desktop.Id(Panel,"call-header-title");
+            var icon=Desktop.Id(Panel,"call-header-icon");
+            if(title==null || icon==null) return false;
+            El mic=null, watch=null, full=null, options=null;
+            foreach (El b in Panel.FindAll(TreeScope.Descendants,StreamControls))
+            {
+                string name=b.Current.Name;
+                if (In(name,MuteOff) || In(name,MuteOn)) {if(mic!=null)return false;mic=b;}
+                else if (In(name,Watching)) watch=b;
+                else if (In(name,Fullscreen)) full=b;
+                else if (In(name,MicOptions)) options=b;
+            }
+            if (watch==null || mic==null || options==null || full==null) return false;
+            Identity=Stamp(title)+"/"+Stamp(watch)+"/"+Stamp(options);
+            Connected=true;
+            Status=title; Mic=mic; Deaf=null;
+            return true;
+        }
+
+        // Electron exposes localized buttons, usually next to User Settings.
+        // Reject unrelated per-user and stream controls instead of guessing.
+        bool ReadClassic()
+        {
+            var mics=new List<El>();
+            var headphones=new List<El>();
+            El disconnect=null, settings=null;
+            foreach (El b in Panel.FindAll(TreeScope.Descendants,ClassicControls))
+            {
+                if (b.Current.IsOffscreen && !Desktop.IsIconic(Window)) continue;
+                string name=b.Current.Name;
+                if (In(name,MuteOn)||In(name,MuteOff)) mics.Add(b);
+                else if (In(name,DeafenOn)||In(name,DeafenOff)) headphones.Add(b);
+                else if (In(name,Settings)) settings=b;
+                else if (In(name,Disconnect)) disconnect=b;
+            }
+            if (settings==null || headphones.Count!=1 || mics.Count==0) return false;
+            var deaf=headphones[0];
+            var d=deaf.Current.BoundingRectangle;
+            El mic=null;
+            foreach (El b in mics)
+            {
+                if (mics.Count>1)
+                {
+                    var r=b.Current.BoundingRectangle;
+                    if (d.IsEmpty || r.IsEmpty || Math.Abs(r.Top-d.Top)>Math.Max(12,d.Height) ||
+                        Math.Abs(r.Left-d.Left)>Math.Max(220,5*d.Width)) continue;
+                }
+                if(mic!=null)return false;
+                mic=b;
+            }
+            if (mic==null) return false;
+            Connected=disconnect!=null;
+            Status=disconnect; Mic=mic; Deaf=deaf;
+            Identity=Connected ? Stamp(disconnect)+"/"+Stamp(settings) : null;
+            return true;
+        }
         internal bool Refresh(bool rebind=false)
         {
             if (Desktop.Owner(Window)!=Pid) return false;
@@ -278,10 +384,12 @@ namespace AIQuiet
             {
                 var app=El.FromHandle(Window);
                 if (app.Current.ProcessId!=Pid) return false;
-                var panel=Desktop.Id(app,"user-panels");
+                var panel=Mode=="Phoenix" ? Desktop.Id(app,"user-panels") : app;
                 if (panel==null) return false;
                 Panel=panel;
             }
+            if (Stream) return ReadStream();
+            if (Mode=="Classic") return ReadClassic();
             El status=Desktop.Id(Panel,"rtc-status");
             El exit=Desktop.Id(Panel,"rtc-disconnect");
             El mic=Desktop.Id(Panel,"user-panel-mute");
@@ -294,16 +402,25 @@ namespace AIQuiet
         }
         internal static bool On(El e)
         {
-            var p=(TogglePattern)e.GetCurrentPattern(TogglePattern.Pattern);
-            ToggleState state=p.Current.ToggleState;
-            if (state==ToggleState.Indeterminate) throw new InvalidOperationException();
-            return state==ToggleState.On;
+            object p;
+            if (e.TryGetCurrentPattern(TogglePattern.Pattern,out p))
+            {
+                ToggleState state=((TogglePattern)p).Current.ToggleState;
+                if (state==ToggleState.Indeterminate) throw new InvalidOperationException();
+                return state==ToggleState.On;
+            }
+            string name=e.Current.Name;
+            if (In(name,MuteOn) || In(name,DeafenOn)) return true;
+            if (In(name,MuteOff) || In(name,DeafenOff)) return false;
+            throw new InvalidOperationException("Unknown audio control");
         }
         // Read again immediately before toggling. Never retry a write on timeout.
         internal static bool Set(El e,bool desired)
         {
+            object p;
             if (!e.Current.IsEnabled || On(e)==desired) return false;
-            ((TogglePattern)e.GetCurrentPattern(TogglePattern.Pattern)).Toggle();
+            if (e.TryGetCurrentPattern(TogglePattern.Pattern,out p)) ((TogglePattern)p).Toggle();
+            else ((InvokePattern)e.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
             return true;
         }
     }

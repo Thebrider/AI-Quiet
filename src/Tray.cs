@@ -12,7 +12,7 @@ using System.Reflection;
 [assembly: AssemblyTitle("AI Quiet")]
 [assembly: AssemblyDescription("Automatically deafen Discord during dictation in Codex and Hermes Desktop")]
 [assembly: AssemblyProduct("AI Quiet")]
-[assembly: AssemblyVersion("1.2.0.0")]
+[assembly: AssemblyVersion("1.3.0.0")]
 
 namespace AIQuiet
 {
@@ -28,6 +28,8 @@ namespace AIQuiet
         readonly MemoryMappedFile info=MemoryMappedFile.CreateNew(token+"Status",2048);
         readonly string link=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup),"AIQuiet.lnk");
         string previous;
+        volatile string report;
+        readonly ToolStripMenuItem diagnostics;
         bool leaving;
         [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr h);
         static Icon MakeIcon(Color color)
@@ -65,6 +67,13 @@ namespace AIQuiet
             state=Item(menu,"AI Quiet",null);
             last=Item(menu,"",null);
             menu.Items.Add(new ToolStripSeparator());
+            diagnostics=Item(menu,Ui.Text("Check apps…","Проверить приложения…"),delegate{
+                diagnostics.Enabled=false;
+                ThreadPool.QueueUserWorkItem(delegate{
+                    try { report=Readiness.Check()+"\n\n"+watcher.Last; }
+                    catch (Exception) { report=Ui.Text("Check failed. Restore your windows and retry.","Открой окна приложений и повтори проверку."); }
+                });
+            });
             pause=Item(menu,Ui.Text("Pause","Приостановить"),delegate{watcher.Paused=!watcher.Paused;});
             startup=Item(menu,Ui.Text("Start with Windows","Запускать вместе с Windows"),ToggleStartup);
             quit=Item(menu,Ui.Text("Exit","Выйти"),delegate { RequestExit(); });
@@ -129,6 +138,13 @@ namespace AIQuiet
                     map.Write(0,data.Length);
                 }
                 previous=msg;
+            }
+            if (report!=null)
+            {
+                string message=report;
+                report=null;
+                diagnostics.Enabled=true;
+                MessageBox.Show(message,"AI Quiet 1.3.0",MessageBoxButtons.OK,MessageBoxIcon.Information);
             }
             if(watcher.Alarm!=null)
             {

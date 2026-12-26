@@ -12,16 +12,16 @@
   <a href="README.ru.md">По-русски</a>
 </p>
 
-AI Quiet lives in the Windows tray. Click **Dictate** in a supported desktop app and it switches on **Deafen** in Discord. This silences the call and mutes your Discord microphone while the dictation app keeps listening. Finish or cancel the recording and AI Quiet restores the audio it switched off.
+AI Quiet lives in the Windows tray. Click **Dictate** in a supported desktop app and it silences Discord using **Deafen** or the full-screen stream controls. This silences the call and mutes your Discord microphone while the dictation app keeps listening. Finish or cancel the recording and AI Quiet restores the audio it switched off.
 
 ## Get started
 
 1. Save [AIQuiet.exe](https://github.com/Thebrider/AI-Quiet/releases/latest/download/AIQuiet.exe) in a folder you plan to keep. Launch it as your usual Windows user.
 2. Keep the Discord desktop window open, join a voice channel and click the microphone in **Codex** or **Hermes Desktop**.
-3. **Wait for the crossed-out headphones in Discord before speaking.** The switch takes a moment. The first syllable could be heard if you start immediately.
-4. Stop or cancel dictation. Check that the headphones return to their previous state.
+3. **Check that your Discord microphone is muted before speaking.** The switch takes a moment. The first syllable could be heard if you start immediately.
+4. Stop or cancel dictation. Check that your audio returns to its previous state.
 
-Right-click the waveform in the tray for the last result, **Pause**, **Start with Windows** and **Exit**. The app uses Russian on Russian Windows installations and English otherwise. Startup is opt-in. The portable executable is unsigned.
+Right-click the waveform in the tray for the last result, **Check apps**, **Pause**, **Start with Windows** and **Exit**. The app uses Russian on Russian Windows installations and English otherwise. Startup is opt-in. The portable executable is unsigned.
 
 | Tray color | Meaning |
 | --- | --- |
@@ -40,14 +40,28 @@ Right-click the waveform in the tray for the last result, **Pause**, **Start wit
 | Two supported apps are dictating | Waits for the last detected recording to end. |
 | Discord restarts, disconnects or its controls disappear | Avoids an unconfirmed restore. Check the headphones manually. |
 
+## Watching a full-screen stream
+
+Discord Phoenix hides the Deafen button in full screen. AI Quiet mutes the mic using the stream toolbar and silences Discord playback through the Windows volume mixer. The headphones icon stays unchanged. Other apps keep playing. If your mic was muted to begin with, it stays muted.
+
+Only playback sessions muted by AI Quiet are restored. If you close the stream or change layouts during a recording, check the mic manually. If AI Quiet exits unexpectedly, also check Discord in the Windows volume mixer.
+
+## If Discord stays audible
+
+Open a chat with a dictation button and the main Discord window. Right-click the tray waveform and select **Check apps**. This read-only check does not switch the mic or record audio.
+
+- **Hermes** should show “Mic button detected”. If the build is unrecognized, check the executable path below.
+- **Discord** should show Phoenix, Classic or Full screen. If the controls are unavailable, restore the main window, close settings and confirm you are in a voice channel. On Classic, try the normal window view.
+- **Upgrading** requires exiting the old copy of AI Quiet from the tray, replacing the file and launching the new copy. Opening another copy leaves the running version in control. Hermes can stay open.
+
 ## Compatibility
 
 - **Windows x64** with .NET Framework 4.8 and an interactive desktop. Tested on Windows 11.
-- **Discord Phoenix for Windows** in its standard per-user install location. The voice panel must be accessible. If detection fails, restore Discord from the tray. Browser Discord and the older Electron client are unsupported.
+- **Discord Phoenix for Windows** in its standard per-user install location. Full-screen streams were tested on the Russian Phoenix client. **Discord Classic (Electron)** support is experimental in the normal window. English and Russian Classic controls were tested with a UI mock. Browser Discord is unsupported.
 - **Codex** from the Microsoft Store or **Hermes Desktop** with English or Russian dictation controls. Start dictation in the foreground chat window. Mobile, browser, terminal and bot input are outside the scope of this build.
 - A wake word or voice call in Hermes alone does not trigger Deafen.
 
-AI Quiet recognizes standard Hermes Desktop installations and source builds under `HERMES_HOME` or `%USERPROFILE%\.hermes`. For a custom location, set the user environment variable `AIQUIET_HERMES_EXE` to the full local path of the desktop `Hermes.exe`, then restart AI Quiet. When set, this path replaces automatic discovery.
+AI Quiet identifies running Hermes Desktop builds by their executable metadata and Electron resources, including installations under `%LOCALAPPDATA%\hermes`. To override discovery, set the user environment variable `AIQUIET_HERMES_EXE` to the full local path of the desktop `Hermes.exe`, then restart AI Quiet. When set, this path replaces automatic discovery.
 
 ## Local behavior and limits
 

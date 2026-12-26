@@ -14,8 +14,9 @@ namespace AIQuiet
     // Neither a bare "hermes.exe" (also the CLI) nor electron.exe identifies it.
     internal static class HermesPath
     {
+        private static readonly string configured = Environment.GetEnvironmentVariable("AIQUIET_HERMES_EXE");
         private static readonly HashSet<string> locations = BuildLocations(
-            Environment.GetEnvironmentVariable("AIQUIET_HERMES_EXE"),
+            configured,
             Environment.GetEnvironmentVariable("HERMES_HOME"),
             Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -23,6 +24,27 @@ namespace AIQuiet
         private static readonly Stopwatch clock = Stopwatch.StartNew();
         private static string cachedPath;
         private static long validUntil;
+
+        private static readonly HashSet<string> desktopProducts = new HashSet<string>(
+            StringComparer.OrdinalIgnoreCase) {
+            "Hermes", "Hermes Desktop", "Hermes Agent", "Hermes Light",
+            "Hermes Canary", "Hermes Agent Canary", "Hermes Light Canary"
+        };
+
+        // product-identity.cjs gives the stable bundled/Store and Light builds
+        // different exe names. The Canary exe name uses the CLI-style suffix.
+        private static bool Candidate(string path)
+        {
+            if (String.IsNullOrEmpty(path) || path.Length < 4 || path[1] != ':' ||
+                path[2] != '\\' || !Char.IsLetter(path[0]) || path.IndexOf(':', 2) >= 0)
+                return false;
+            return path.EndsWith(@"\Hermes.exe", StringComparison.OrdinalIgnoreCase) ||
+                   path.EndsWith(@"\Hermes Desktop.exe", StringComparison.OrdinalIgnoreCase) ||
+                   path.EndsWith(@"\Hermes Agent.exe", StringComparison.OrdinalIgnoreCase) ||
+                   path.EndsWith(@"\Hermes Light.exe", StringComparison.OrdinalIgnoreCase) ||
+                   path.EndsWith(@"\hermes-canary.exe", StringComparison.OrdinalIgnoreCase) ||
+                   path.EndsWith(@"\hermes-light-canary.exe", StringComparison.OrdinalIgnoreCase);
+        }
 
         internal static HashSet<string> BuildLocations(string configured, string home,
             string profile, string localData, string programFiles)
@@ -39,6 +61,7 @@ namespace AIQuiet
                 string tail = Path.Combine(@"hermes-agent\apps\desktop\release", build, "Hermes.exe");
                 Add(result, home, tail);
                 Add(result, profile, Path.Combine(".hermes", tail));
+                Add(result, localData, Path.Combine("hermes", tail));
             }
             Add(result, localData, @"Programs\Hermes\Hermes.exe");
             Add(result, programFiles, @"Hermes\Hermes.exe");
@@ -55,7 +78,7 @@ namespace AIQuiet
                 if (root.Length < 3 || root[1] != ':' || root[2] != '\\' ||
                     !Char.IsLetter(root[0]) || root.IndexOf(':', 2) >= 0) return;
                 string path = Path.GetFullPath(Path.Combine(root, suffix));
-                if (path.EndsWith(@"\Hermes.exe", StringComparison.OrdinalIgnoreCase)) result.Add(path);
+                if (Candidate(path)) result.Add(path);
             }
             catch (ArgumentException) { }
             catch (NotSupportedException) { }
@@ -64,19 +87,28 @@ namespace AIQuiet
 
         internal static bool Matches(string path)
         {
-            if (!locations.Contains(path)) return false;
+            if (!Candidate(path)) return false;
+            bool known = locations.Contains(path);
+            if (!String.IsNullOrWhiteSpace(configured) && !known) return false;
             lock (locations)
             {
                 if (clock.ElapsedMilliseconds < validUntil &&
                     String.Equals(path, cachedPath, StringComparison.OrdinalIgnoreCase)) return true;
-                // Only touch files beside a running, explicitly recognized candidate.
+                // Check only the running image and its own Electron resources.
+                // No directory scan, shortcut enumeration or profile access.
                 try
                 {
-                    if (!File.Exists(Path.Combine(Path.GetDirectoryName(path), "resources", "app.asar")))
+                    string resources = Path.Combine(Path.GetDirectoryName(path), "resources");
+                    if (!File.Exists(Path.Combine(resources, "app.asar")))
                         return false;
-                    string product = FileVersionInfo.GetVersionInfo(path).ProductName;
-                    if (!String.Equals(product, "Hermes", StringComparison.OrdinalIgnoreCase) &&
-                        !String.Equals(product, "Hermes Desktop", StringComparison.OrdinalIgnoreCase))
+                    var version = FileVersionInfo.GetVersionInfo(path);
+                    if (!desktopProducts.Contains(version.ProductName)) return false;
+                    // Retain compatibility with explicit paths and earlier standard
+                    // installations. Else require another Hermes-specific signal.
+                    if (!known &&
+                        !String.Equals(version.CompanyName, "Nous Research", StringComparison.OrdinalIgnoreCase) &&
+                        !String.Equals(version.CompanyName, "Nous Research Inc.", StringComparison.OrdinalIgnoreCase) &&
+                        !File.Exists(Path.Combine(resources, "app.asar.unpacked", "dist", ".hermes-product")))
                         return false;
                     cachedPath = path;
                     validUntil = clock.ElapsedMilliseconds + 30000;
@@ -211,7 +243,7 @@ namespace AIQuiet
                 var path=new StringBuilder((int)length);
                 if (!QueryFullProcessImageName(process,0,path,ref length)) return Client.Unknown;
                 string exe=path.ToString();
-                if (exe.EndsWith(@"\Hermes.exe",StringComparison.OrdinalIgnoreCase) && HermesPath.Matches(exe))
+                if (HermesPath.Matches(exe))
                     return Client.Hermes;
                 if (!exe.EndsWith(@"\app\ChatGPT.exe",StringComparison.OrdinalIgnoreCase)) return Client.Other;
                 length=128;

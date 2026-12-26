@@ -39,7 +39,7 @@ namespace AIQuiet
             Assert(ctrl!=null && ctrl.Current.ProcessId==root.Current.ProcessId, "Missing mock button "+id);
             ((InvokePattern)ctrl.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
         }
-        static void Run(string label,string args,Action<Channel,El> test)
+        static void Run(string label,string args,Action<Channel,El> test,Action<El> verifyLayout=null)
         {
             try
             {
@@ -66,6 +66,7 @@ namespace AIQuiet
                         Assert(CaptureProbe.Identify((uint)p.Id)==Client.Other, "VoiceMock is neither Hermes nor Codex");
                         WaitFor(()=>Desktop.Id(root,"dictation")!=null, "Mock UI Automation tree not available",3500);
                         Assert(!p.HasExited && Desktop.Owner(h)==(uint)p.Id, "Mock exited early");
+                        if(verifyLayout!=null) verifyLayout(root);
                         Channel c=Channel.Open(h);
                         Assert(c!=null && c.Pid==p.Id && c.Window==h,"Channel.Open failed");
                         test(c,root);
@@ -160,6 +161,70 @@ namespace AIQuiet
                 State(c,false,false,"unrelated button");
             });
         }
+        static El FlatAction(El root,string label)
+        {
+            var condition=new AndCondition(new PropertyCondition(El.ControlTypeProperty,ControlType.Button),
+                new PropertyCondition(El.NameProperty,label));
+            El button=root.FindFirst(TreeScope.Descendants,condition);
+            Assert(button!=null && button.Current.AutomationId=="" && button.Current.ProcessId==root.Current.ProcessId,
+                   "Missing action button with an empty AutomationId: "+label);
+            object pattern;
+            Assert(button.TryGetCurrentPattern(InvokePattern.Pattern,out pattern) &&
+                   !button.TryGetCurrentPattern(TogglePattern.Pattern,out pattern),"Expected Invoke-only action: "+label);
+            return button;
+        }
+        static void InvokeLayout(bool fullscreen,bool ru,bool muted)
+        {
+            string mode=(fullscreen ? "fullscreen-" : "legacy-")+(ru ? "ru" : "en");
+            string mute=ru ? (fullscreen ? "Заглушить" : "Отключить микрофон") : "Mute";
+            string unmute=ru ? (fullscreen ? "Вкл. микрофон" : "Включить микрофон") : "Unmute";
+            string deafen=ru ? "Откл. звук" : "Deafen";
+            string undeafen=ru ? "Вкл. звук" : "Undeafen";
+            string initial=muted ? unmute : mute;
+            Run(mode+(muted?" muted":" live mic"),"--"+mode+(muted?" --mute":""),(c,r)=>{
+                Assert(c.Connected,"Channel should be connected");
+                Assert(c.Mic!=null && c.Mic.Current.Name==initial && Channel.On(c.Mic)==muted,"Incorrect initial mic");
+                if(fullscreen) Assert(c.Deaf==null,"Full-screen stream has no deafen control");
+                else Assert(c.Deaf!=null && c.Deaf.Current.Name==deafen && !Channel.On(c.Deaf),"Initial deafen mismatch");
+                var l=new Lease();
+                l.Begin(c);
+                Assert(l.Owns,"Expected ownership during "+mode+": "+l.Result);
+                WaitFor(()=>Channel.On(c.Mic) && c.Mic.Current.Name==unmute,"Mic not muted");
+                if(!fullscreen)
+                    WaitFor(()=>Channel.On(c.Deaf) && c.Deaf.Current.Name==undeafen,"Deafen not confirmed");
+                l.Check();
+                Assert(l.Owns,"Ownership lost while recording");
+                l.End();
+                Assert(!l.Owns,"Ownership retained after stop");
+                WaitFor(()=>Channel.On(c.Mic)==muted && c.Mic.Current.Name==initial,"Mic not restored");
+                if(!fullscreen)
+                {
+                    State(c,muted,false,"legacy restore");
+                    Assert(FlatAction(r,deafen).Current.ItemStatus=="request-2","Unexpected deafen invocation count");
+                }
+                Assert(FlatAction(r,initial).Current.ItemStatus==(fullscreen && !muted ? "request-2" : "request-0"),
+                       "Unexpected mic invocation count");
+                Assert(r.Current.ItemStatus!="unexpected-action","An unrelated action was invoked");
+            },r=>{
+                Assert(Desktop.Id(r,"user-panels")==null,"Unexpected user panel");
+                FlatAction(r,initial);
+                if(fullscreen)
+                {
+                    El title=Desktop.Id(r,"call-header-title"), icon=Desktop.Id(r,"call-header-icon");
+                    Assert(title!=null && title.Current.ControlType==ControlType.Text,"Missing call title");
+                    Assert(icon!=null && icon.Current.ControlType==ControlType.Image,"Missing call icon");
+                    FlatAction(r,ru ? "Больше настроек микрофона" : "More Microphone Options");
+                    FlatAction(r,ru ? "Прекратить просмотр" : "Stop Watching");
+                    FlatAction(r,ru ? "Выйти из полноэкранного режима" : "Exit Full Screen");
+                }
+                else
+                {
+                    FlatAction(r,deafen);
+                    FlatAction(r,ru ? "Настройки пользователя" : "User Settings");
+                    FlatAction(r,ru ? "Отключиться" : "Disconnect");
+                }
+            });
+        }
         [MTAThread]
         static int Main()
         {
@@ -243,6 +308,7 @@ namespace AIQuiet
             HermesCycle("classic-en","Voice dictation","Stop dictation","Transcribing dictation");
             UnrelatedButton("other-ru","Голос");
             UnrelatedButton("other-en","Voice options");
+            for(int i=0;i<8;i++) InvokeLayout((i&4)!=0,(i&2)!=0,(i&1)!=0);
             Console.WriteLine("VoiceMock-only: "+passed+" passed, "+failed+" failed.");
             return failed==0 ? 0 : 1;
         }

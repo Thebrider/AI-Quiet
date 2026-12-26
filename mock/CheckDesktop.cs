@@ -8,7 +8,7 @@ class CheckDesktop
  {
     Desktop.SetProcessDpiAwarenessContext(new IntPtr(-4));
     bool recording=false;
-    foreach(string name in new[]{"ChatGPT","Hermes"})
+    foreach(string name in new[]{"ChatGPT","Hermes","Hermes Agent","Hermes Desktop","Hermes Light","hermes-canary","hermes-light-canary"})
     {
         int recognized=0,unrelated=0;
         foreach(Process p in Process.GetProcessesByName(name))
@@ -33,8 +33,10 @@ class CheckDesktop
         Console.WriteLine("{0}: matched={1} others={2}", name,recognized,unrelated);
     }
     var channel=Channel.Locate();
-    if(channel!=null) Console.WriteLine("Discord connected={0} muted={1} deafened={2}",
-            channel.Connected,Channel.On(channel.Mic),Channel.On(channel.Deaf));
+    if(channel!=null) Console.WriteLine("Discord connected={0} muted={1} deafened={2} mode={3}",
+            channel.Connected,Channel.On(channel.Mic),channel.Stream ? "n/a" : Channel.On(channel.Deaf).ToString(),channel.Mode);
+    else Console.WriteLine("Discord panel not detected");
+    Console.WriteLine("Discord render "+DiscordOutput.Inspect());
     using(var probe=new CaptureProbe()) Console.WriteLine("Audio capture: Codex={0} Hermes={1}",probe.Read(Client.Codex),probe.Read(Client.Hermes));
     return recording ? 2 : 0;
  }
