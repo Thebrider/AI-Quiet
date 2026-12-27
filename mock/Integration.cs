@@ -239,6 +239,28 @@ namespace AIQuiet
                 }
             });
         }
+        static void ReopeningWindow(bool classic,bool minimized)
+        {
+            string layout=classic ? "Classic" : "Phoenix";
+            string args="--reopen"+(classic ? " --legacy-en" : "")+(minimized ? " --minimized" : "");
+            Run(layout+(minimized ? " keeps minimized" : " keeps open"),args,(c,r)=>{
+                Assert(c.Mode==layout,"Wrong layout for window-state test");
+                WaitFor(()=>Desktop.IsIconic(c.Window)==minimized,"Wrong initial window state");
+                State(c,false,false,"before deafen");
+                var l=StartLease(c);
+                WaitFor(()=>r.Current.ItemStatus=="shown-1","Mock did not show itself at deafen");
+                WaitFor(()=>Desktop.IsIconic(c.Window)==minimized,"Window state changed at deafen");
+                l.Check();
+                Assert(l.Owns,"Lost ownership during the window transition");
+                State(c,true,true,"while deafened");
+                l.End();
+                Assert(!l.Owns && !l.Warning,"Failed to restore after window transition");
+                WaitFor(()=>r.Current.ItemStatus=="shown-2","Mock did not show itself at undeafen");
+                WaitFor(()=>Desktop.IsIconic(c.Window)==minimized,"Window state changed at undeafen");
+                State(c,false,false,"after undeafen");
+                Assert(c.Deaf.Current.ItemStatus=="request-2","Unexpected request count");
+            });
+        }
         [MTAThread]
         static int Main()
         {
@@ -253,6 +275,79 @@ namespace AIQuiet
                 Console.Error.WriteLine("ERROR: The first UI Automation scenario failed. Stopping before the remaining tests.");
                 return 1;
             }
+            Run("Phoenix direct deafen stays in background","--native",(c,r)=>{
+                Assert(c.Mode=="Phoenix" && !Desktop.IsIconic(c.Window),"Expected normal Phoenix window");
+                Assert(c.Deaf.Current.AutomationId=="user-panel-deafen","Unexpected deafen control");
+                c.Direct=true;
+                State(c,false,false,"before direct deafen");
+                IntPtr foreground=Desktop.GetForegroundWindow();
+                Assert(foreground!=c.Window,"Mock unexpectedly has focus");
+                var l=StartLease(c);
+                Assert(r.Current.ItemStatus=="native-1" && c.Deaf.Current.ItemStatus=="request-1",
+                       "Expected a single direct button pair at deafen");
+                Assert(Desktop.GetForegroundWindow()==foreground,"Foreground changed at deafen");
+                l.Check();
+                l.End();
+                State(c,false,false,"after direct undeafen");
+                Assert(!l.Owns && !l.Warning,"Failed to restore direct deafen");
+                Assert(r.Current.ItemStatus=="native-2" && c.Deaf.Current.ItemStatus=="request-2",
+                       "Expected one more direct button pair at undeafen");
+                Assert(Desktop.GetForegroundWindow()==foreground,"Foreground changed at undeafen");
+            });
+            ReopeningWindow(false,true);
+            ReopeningWindow(true,true);
+            ReopeningWindow(false,false);
+            foreach(string layout in new[]{"","--legacy-en"})
+            {
+                Run("respect explicit window restore "+layout,layout+" --minimized --manual-window",(c,r)=>{
+                    WaitFor(()=>Desktop.IsIconic(c.Window),"Mock was not minimized");
+                    var l=StartLease(c);
+                    ++WindowGuard.TestInput;
+                    Invoke(r,"dictation");
+                    WaitFor(()=>r.Current.ItemStatus=="shown-1","No manual restore");
+                    Thread.Sleep(320);
+                    Assert(!Desktop.IsIconic(c.Window),"Re-minimized after input");
+                    l.End();
+                    State(c,false,false,"restored voice");
+                    Assert(!Desktop.IsIconic(c.Window),"Re-minimized at end after manual restore");
+                });
+            }
+            foreach(string layout in new[]{"","--legacy-en"})
+            {
+                Run("restore after unavailable UI "+layout,layout+" --gap",(c,r)=>{
+                    var l=StartLease(c);
+                    Invoke(r,"dictation");
+                    WaitFor(()=>Desktop.Id(r,"unavailable")!=null,"Missing simulated UI outage");
+                    l.Check();
+                    l.End();
+                    Assert(!l.Warning && !l.Owns,"Did not wait for the same panel to return");
+                    State(c,false,false,"after outage");
+                    Assert(c.Deaf.Current.ItemStatus=="request-2","Unexpected request count");
+                });
+                Run("preserve and report lingering mute "+layout,layout+" --sticky",(c,r)=>{
+                    var l=StartLease(c);
+                    l.End();
+                    State(c,true,false,"lingering mute");
+                    Assert(l.Warning && l.Result==Ui.Text("Audio restored. Mic still muted","Звук вернулся. Микрофон выключен"),"Did not warn about muted mic");
+                    Assert(c.Deaf.Current.ItemStatus=="request-2","Unexpected request count");
+                });
+            }
+            Run("slow deafen (1800 ms)","--late --slower",(c,r)=>{
+                var l=StartLease(c);
+                l.End();
+                State(c,false,false,"after slow deafen");
+                Assert(c.Deaf.Current.ItemStatus=="request-2","Unexpected request count");
+            });
+            Run("timeout never repeats or claims a late toggle","--late --timeout",(c,r)=>{
+                var l=new Lease();
+                l.Begin(c);
+                Assert(!l.Owns && l.Warning,"Unconfirmed deafen was claimed");
+                WaitFor(()=>Channel.On(c.Deaf),"Missing late deafen",2500);
+                l.Check();
+                l.End();
+                State(c,true,true,"unconfirmed change");
+                Assert(c.Deaf.Current.ItemStatus=="request-1","Repeated an unconfirmed request");
+            });
             for(int i=1;i<8;i++) Baseline((i&1)!=0,(i&2)!=0,(i&4)!=0);
             Run("delayed deafen (850 ms) without duplicate toggles","--late",(c,r)=>{
                 State(c,false,false,"before delayed deafen");

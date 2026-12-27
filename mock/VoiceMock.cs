@@ -13,6 +13,9 @@ internal sealed class VoiceMock : Window
     const int GWL_EXSTYLE = -20;
     const int WS_EX_TOOLWINDOW = 0x80, WS_EX_APPWINDOW = 0x40000, WS_EX_NOACTIVATE = 0x8000000;
     const int SWP_NOACTIVATE = 0x10, SWP_NOZORDER = 4, SWP_SHOWWINDOW = 0x40;
+    const int SW_SHOWNOACTIVATE = 4, SW_SHOWMINNOACTIVE = 7;
+    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr wnd, int command);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr wnd);
     [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr wnd, int id);
     [DllImport("user32.dll")] static extern int SetWindowLong(IntPtr wnd, int id, int value);
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr wnd, IntPtr after, int x, int y, int width, int height, int flags);
@@ -35,7 +38,7 @@ internal sealed class VoiceMock : Window
 
         internal DeafenButton()
         {
-            pending.Interval = TimeSpan.FromMilliseconds(850);
+            pending.Interval = TimeSpan.FromMilliseconds(Flag("--timeout") ? 3400 : Flag("--slower") ? 1800 : 850);
             pending.Tick += delegate { pending.Stop(); IsChecked = true; };
         }
 
@@ -49,6 +52,7 @@ internal sealed class VoiceMock : Window
             }
             base.OnToggle();
         }
+        internal void NativeClick() { OnToggle(); }
     }
 
     // Expose the web composer's UIA class while keeping the native Invoke pattern.
@@ -65,6 +69,7 @@ internal sealed class VoiceMock : Window
         }
     }
 
+    static bool Flag(string name) { return Array.IndexOf(Environment.GetCommandLineArgs(),name)>=0; }
     readonly CheckBox mute = Identify(new CheckBox(), "user-panel-mute", "Выключить микрофон");
     readonly DeafenButton deafen = Identify(new DeafenButton(), "user-panel-deafen", "Выключить звук");
     sealed class DictationSwitch : CheckBox
@@ -114,6 +119,16 @@ internal sealed class VoiceMock : Window
         return b;
     }
 
+    // Simulate a provider restoring its own window on Toggle or Invoke.
+    // Keep the mock transparent and non-activating throughout.
+    int shown;
+    void Reopen()
+    {
+        IntPtr h=new WindowInteropHelper(this).Handle;
+        ShowWindow(h,SW_SHOWNOACTIVATE);
+        if(!IsIconic(h)) AutomationProperties.SetItemStatus(this,"shown-"+(++shown));
+    }
+
     // Both layouts are deliberately flat. Neither supplies a user-panels group,
     // button IDs, or TogglePattern. The accessible name describes the next action.
     void AddInvokeLayout(StackPanel root, bool fullscreen, bool ru, bool muted)
@@ -152,10 +167,55 @@ internal sealed class VoiceMock : Window
         }
         else
         {
-            headphones = AddAction(root, deafLabel, delegate { deaf = !deaf; render(); });
+            headphones = AddAction(root, deafLabel, delegate {
+                if(deaf && Flag("--sticky")) muted=true;
+                deaf = !deaf; render();
+                if(Flag("--reopen")) Reopen();
+            });
+            if(Flag("--gap")) HideMicTemporarily(mic);
             AddAction(root, ru ? "Настройки пользователя" : "User Settings");
             AddAction(root, ru ? "Отключиться" : "Disconnect");
         }
+    }
+
+    void HideMicTemporarily(ContentControl mic)
+    {
+        dictation.Click += delegate {
+            string id=AutomationProperties.GetAutomationId(mic), name=AutomationProperties.GetName(mic);
+            Identify(mic,"unavailable","Unavailable");
+            var timer=new DispatcherTimer {Interval=TimeSpan.FromMilliseconds(1000)};
+            timer.Tick+=delegate {timer.Stop();Identify(mic,id,name);};
+            timer.Start();
+        };
+    }
+
+    // Installed only on the off-screen mock's own HWND. A direct click needs
+    // a paired down/up in client pixels at the center of the deafen checkbox.
+    bool nativeDown, nativeError;
+    int nativeClicks;
+    IntPtr NativeMessage(IntPtr hwnd,int message,IntPtr keys,IntPtr position,ref bool handled)
+    {
+        const int down=0x201, up=0x202;
+        if(message!=down && message!=up) return IntPtr.Zero;
+        handled=true;
+        var center=deafen.TranslatePoint(new Point(deafen.ActualWidth/2,deafen.ActualHeight/2),this);
+        center=HwndSource.FromHwnd(hwnd).CompositionTarget.TransformToDevice.Transform(center);
+        int x=(short)position.ToInt64(), y=(short)(position.ToInt64()>>16);
+        if(nativeError || nativeDown!=(message==up) || keys.ToInt64()!=(message==down ? 1 : 0) ||
+           Math.Abs(x-center.X)>2 || Math.Abs(y-center.Y)>2)
+        {
+            nativeError=true;
+            AutomationProperties.SetItemStatus(this,"bad-native-click");
+            return IntPtr.Zero;
+        }
+        nativeDown=message==down;
+        if(nativeDown) AutomationProperties.SetItemStatus(this,"native-down");
+        else
+        {
+            deafen.NativeClick();
+            AutomationProperties.SetItemStatus(this,"native-"+(++nativeClicks));
+        }
+        return IntPtr.Zero;
     }
 
     VoiceMock(bool muted, bool deaf, bool offline, bool late, string[] labels, string layout, string buttonClass)
@@ -176,10 +236,12 @@ internal sealed class VoiceMock : Window
             IntPtr h = new WindowInteropHelper(this).Handle;
             int ex = GetWindowLong(h,GWL_EXSTYLE);
             SetWindowLong(h,GWL_EXSTYLE,(ex | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) & ~WS_EX_APPWINDOW);
+            if(Flag("--native")) HwndSource.FromHwnd(h).AddHook(NativeMessage);
         };
         Loaded += delegate {
             SetWindowPos(new WindowInteropHelper(this).Handle, IntPtr.Zero,
                 -27000, -27000, 400, 240, SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW);
+            if(Flag("--minimized")) ShowWindow(new WindowInteropHelper(this).Handle,SW_SHOWMINNOACTIVE);
         };
         var root = new StackPanel();
         Content = root;
@@ -188,6 +250,7 @@ internal sealed class VoiceMock : Window
         else
             AddPanel(root, muted, deaf, offline, late);
         AddComposer(root, labels);
+        if(Flag("--manual-window")) dictation.Click+=delegate {Reopen();};
     }
 
     void AddPanel(StackPanel root, bool muted, bool deaf, bool offline, bool late)
@@ -206,13 +269,15 @@ internal sealed class VoiceMock : Window
             controls.Children.Add(disconnect);
         }
         controls.Children.Add(mute);
+        if(Flag("--native")) {deafen.Width=36; deafen.Height=32;}
         controls.Children.Add(deafen);
         mute.IsChecked = muted;
         deafen.Checked += delegate {
             priorMute = mute.IsChecked == true;
             mute.IsChecked = true;
         };
-        deafen.Unchecked += delegate { mute.IsChecked = priorMute; };
+        if(Flag("--gap")) HideMicTemporarily(mute);
+        deafen.Unchecked += delegate { mute.IsChecked = priorMute || Flag("--sticky"); };
         mute.Unchecked += delegate {
             if (deafen.IsChecked == true)
             {
@@ -222,6 +287,11 @@ internal sealed class VoiceMock : Window
         };
         deafen.Late = late;
         deafen.IsChecked = deaf;
+        if(Flag("--reopen"))
+        {
+            deafen.Checked+=delegate {Reopen();};
+            deafen.Unchecked+=delegate {Reopen();};
+        }
     }
 
     void AddComposer(StackPanel root, string[] labels)

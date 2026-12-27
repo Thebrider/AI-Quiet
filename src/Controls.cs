@@ -265,6 +265,221 @@ namespace AIQuiet
         }
     }
 
+    // Phoenix's accessibility action can activate its whole window. For an
+    // exposed control, address only that window with a client-area press.
+    // Never use the desktop cursor, global input or a remembered position.
+    static class PanelPress
+    {
+        [StructLayout(LayoutKind.Sequential)] struct ClientRect {internal int left,top,right,bottom;}
+        [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr w,out ClientRect rect);
+        [DllImport("user32.dll")] static extern bool ScreenToClient(IntPtr w,ref Desktop.Pos pt);
+        [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr w);
+        [DllImport("user32.dll",EntryPoint="SendMessageTimeoutW",ExactSpelling=true)]
+        static extern IntPtr Send(IntPtr w,uint msg,IntPtr wp,IntPtr lp,uint flags,uint timeout,out IntPtr result);
+
+        internal static bool Inside(int x,int y,int width,int height,double bw,double bh)
+        {
+            return x>=0 && y>=0 && x<width && y<height && x<=32767 && y<=32767 &&
+                   bw>=8 && bh>=8 && bw<=140 && bh<=140;
+        }
+        static bool PointFor(Channel c,El e,out Desktop.Pos pt)
+        {
+            pt=new Desktop.Pos();
+            if(e==null || e.Current.ProcessId!=c.Pid || !e.Current.IsEnabled) return false;
+#if !TEST
+            if(e.Current.IsOffscreen) return false;
+#endif
+            if(!c.Stream && e.Current.AutomationId!=(e==c.Deaf ? "user-panel-deafen" : "user-panel-mute"))
+                return false;
+            Rect r=e.Current.BoundingRectangle;
+            if(r.IsEmpty) return false;
+            pt.x=(int)(r.X+r.Width/2);
+            pt.y=(int)(r.Y+r.Height/2);
+            ClientRect client;
+            return ScreenToClient(c.Window,ref pt) && GetClientRect(c.Window,out client) &&
+                Inside(pt.x,pt.y,client.right,client.bottom,r.Width,r.Height);
+        }
+        // null means no message was sent and the semantic action is available.
+        // Once delivery starts we must not try a second toggle, even on timeout.
+        internal static bool? Try(Channel c,El button,bool desired)
+        {
+            if(!c.Direct || Desktop.IsIconic(c.Window) || !Desktop.IsWindowVisible(c.Window) ||
+               !IsWindowEnabled(c.Window) || Desktop.GetForegroundWindow()==c.Window) return null;
+            Desktop.Pos first,second;
+            if(!PointFor(c,button,out first)) return null;
+            bool deaf=button==c.Deaf;
+            string expected=c.Identity;
+            if(!c.Refresh(true) || !c.Connected || expected!=c.Identity) return false;
+            El current=deaf ? c.Deaf : c.Mic;
+            if(!PointFor(c,current,out second) || first.x!=second.x || first.y!=second.y ||
+               !Automation.Compare(button,current) || Channel.On(current)==desired ||
+               Desktop.Owner(c.Window)!=c.Pid || !Desktop.IsWindowVisible(c.Window) ||
+               !IsWindowEnabled(c.Window) || Desktop.IsIconic(c.Window)) return false;
+            var point=(IntPtr)(first.x | (first.y<<16));
+            IntPtr reply;
+            try
+            {
+                Send(c.Window,0x201,(IntPtr)1,point,0x23,180,out reply); // WM_LBUTTONDOWN
+            }
+            finally
+            {
+                if(Desktop.Owner(c.Window)==c.Pid)
+                    Send(c.Window,0x202,IntPtr.Zero,point,0x23,180,out reply); // WM_LBUTTONUP
+            }
+            return true; // Lease verifies the actual voice state.
+        }
+    }
+
+    // Phoenix suspends its accessibility updates while minimized. The button
+    // action can succeed even though the old tree still says "not deafened".
+    // Let this GPUI window process one frame without changing its placement.
+    static class PhoenixFrame
+    {
+        const uint Size=0x5, Paint=0xF;
+        const int Restored=0, Minimized=1;
+        [DllImport("user32.dll",EntryPoint="SendMessageTimeoutW",ExactSpelling=true)]
+        static extern IntPtr Notify(IntPtr w,uint message,IntPtr wp,IntPtr lp,
+                                    uint flags,uint timeout,out IntPtr result);
+
+        internal static bool Refresh(Func<bool> current,Func<uint,int,bool> send)
+        {
+            if(!current() || !send(Size,Restored)) return false;
+            bool painted=false,reset=false;
+            try {painted=current() && send(Paint,0);}
+            finally {if(current()) reset=send(Size,Minimized);}
+            return painted && reset;
+        }
+        internal static bool Refresh(IntPtr window,uint pid)
+        {
+            return Refresh(()=>window!=IntPtr.Zero && pid!=0 && Desktop.Owner(window)==pid &&
+                  Desktop.IsWindowVisible(window) && Desktop.IsIconic(window),
+                delegate(uint message,int value) {
+                    IntPtr result;
+                    // Bound every round trip, including when the client exits.
+                    return Notify(window,message,(IntPtr)value,IntPtr.Zero,0x23,180,out result)!=IntPtr.Zero;
+                });
+        }
+    }
+
+    // UI Automation providers can restore the application's top-level window
+    // asynchronously, even when invoked on an off-screen child.
+    sealed class WindowGuard
+    {
+        [StructLayout(LayoutKind.Sequential)] struct Input {internal uint Size,Time;}
+        [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref Input input);
+        [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr window,int command);
+        [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
+
+        readonly IntPtr window, previous;
+        readonly bool minimized;
+        readonly El previousControl;
+        readonly uint pid, previousPid, inputTime;
+        readonly long start;
+#if TEST
+        internal static volatile uint TestInput;
+#endif
+        static bool InputTime(out uint time)
+        {
+#if TEST
+            // The off-screen WPF harness has no user. Do not follow the real
+            // foreground window or depend on unrelated physical input.
+            time=TestInput; return true;
+#else
+            Input input=new Input {Size=8};
+            bool ok=GetLastInputInfo(ref input);
+            time=input.Time;
+            return ok;
+#endif
+        }
+        static IntPtr Focus()
+        {
+#if TEST
+            return IntPtr.Zero;
+#else
+            return Desktop.GetForegroundWindow();
+#endif
+        }
+        WindowGuard(IntPtr w,uint owner,IntPtr focus,uint input)
+        {
+            window=w; pid=owner; previous=focus; previousPid=Desktop.Owner(focus);
+            minimized=Desktop.IsIconic(w);
+            // Windows can deny a foreground request from a tray process. Keep a
+            // reference only to the already focused control of a dictation app.
+            // Never inspect its text or select a different control.
+            if(previousPid!=0 && focus!=w)
+            {
+                try
+                {
+                    string path;
+                    Client app=CaptureProbe.Identify(previousPid,out path);
+                    if(app==Client.Codex || app==Client.Hermes || HermesPath.Allowed(path))
+                    {
+                        var element=El.FocusedElement;
+                        if(element!=null && element.Current.ProcessId==previousPid &&
+                           element.Current.IsKeyboardFocusable) previousControl=element;
+                    }
+                }
+                catch(Exception) {}
+            }
+            inputTime=input; start=Desktop.Now;
+        }
+        internal static WindowGuard Capture(IntPtr w,uint owner)
+        {
+            uint input;
+            if(w==IntPtr.Zero || owner==0 || Desktop.Owner(w)!=owner ||
+               !Desktop.IsWindowVisible(w) || !InputTime(out input)) return null;
+            IntPtr focus=Focus();
+            if(!Desktop.IsIconic(w) && (focus==IntPtr.Zero || focus==w)) return null;
+            return new WindowGuard(w,owner,focus,input);
+        }
+        internal static bool Allowed(bool sameWindow,bool visible,bool sameInput,bool expectedFocus,long elapsed)
+        {
+            return sameWindow && visible && sameInput && expectedFocus && elapsed>=0 && elapsed<260;
+        }
+        // Never follow a recreated window, a different foreground application,
+        // or a new user input. Do not retry a minimize after sending it once.
+        void Observe(object ignored)
+        {
+            try
+            {
+                bool gaveBackFocus=false;
+                for(;;)
+                {
+                    uint input;
+                    IntPtr focus=Focus();
+                    if(!Allowed(Desktop.Owner(window)==pid,Desktop.IsWindowVisible(window),
+                        InputTime(out input) && input==inputTime,
+                        focus==window || focus==previous || focus==IntPtr.Zero,Desktop.Now-start)) return;
+                    if(minimized && !Desktop.IsIconic(window))
+                    {
+                        ShowWindowAsync(window,focus==window ? 6 : 7); // SW_MINIMIZE / SW_SHOWMINNOACTIVE
+                        return;
+                    }
+                    if(!gaveBackFocus && focus==window && previous!=window && previousPid!=0 &&
+                       Desktop.Owner(previous)==previousPid && Desktop.IsWindowVisible(previous) &&
+                       !Desktop.IsIconic(previous))
+                    {
+                        gaveBackFocus=true;
+                        if(!SetForegroundWindow(previous) && previousControl!=null)
+                        {
+                            Thread.Sleep(25);
+                            if(Focus()==window && InputTime(out input) && input==inputTime &&
+                               Desktop.Now-start<260 && Desktop.Owner(window)==pid &&
+                               Desktop.Owner(previous)==previousPid && !Desktop.IsIconic(previous) &&
+                               Desktop.IsWindowVisible(previous) && previousControl.Current.ProcessId==previousPid &&
+                               previousControl.Current.IsKeyboardFocusable)
+                                previousControl.SetFocus();
+                        }
+                        if(!minimized) return;
+                    }
+                    Thread.Sleep(12);
+                }
+            }
+            catch(Exception) {}
+        }
+        internal void Watch() { ThreadPool.QueueUserWorkItem(Observe); }
+    }
+
     // A verified Discord window. Prefer native stateful controls whenever available.
     sealed class Channel
     {
@@ -275,6 +490,14 @@ namespace AIQuiet
         internal string Mode;
         internal bool Stream { get {return Mode=="Stream";} }
         internal string Identity;
+        bool gpui;
+        internal bool Direct;
+        internal bool Suspended { get {return gpui && Desktop.IsIconic(Window);} }
+        internal bool SyncPanel()
+        {
+            if(!Suspended) return true;
+            return PhoenixFrame.Refresh(Window,Pid) || !Desktop.IsIconic(Window);
+        }
 
         internal static Channel Locate()
         {
@@ -323,8 +546,9 @@ namespace AIQuiet
 #if !TEST
             if (windowClass!="Zed::Window" && windowClass!="Chrome_WidgetWin_1") return null;
 #endif
-            var c=new Channel { Window=w, Pid=Desktop.Owner(w) };
+            var c=new Channel { Window=w, Pid=Desktop.Owner(w), gpui=windowClass=="Zed::Window" };
             if (app.Current.ProcessId!=c.Pid) return null;
+            c.Direct=c.gpui;
             if (windowClass!="Chrome_WidgetWin_1")
             {
                 c.Panel=Desktop.Id(app,"user-panels");
@@ -467,12 +691,30 @@ namespace AIQuiet
             throw new InvalidOperationException("Unknown audio control");
         }
         // Read again immediately before toggling. Never retry a write on timeout.
-        internal static bool Set(El e,bool desired)
+        internal bool Change(El e,bool desired) {return Set(e,desired,this);}
+        internal static bool Set(El e,bool desired,Channel channel=null)
         {
             object p;
             if (!e.Current.IsEnabled || On(e)==desired) return false;
-            if (e.TryGetCurrentPattern(TogglePattern.Pattern,out p)) ((TogglePattern)p).Toggle();
-            else ((InvokePattern)e.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
+            if(channel!=null && channel.Direct)
+            {
+                bool? sent=PanelPress.Try(channel,e,desired);
+                if(sent.HasValue) return sent.Value;
+            }
+            bool toggle=e.TryGetCurrentPattern(TogglePattern.Pattern,out p);
+            if(!toggle) p=e.GetCurrentPattern(InvokePattern.Pattern);
+            if(channel!=null)
+            {
+                if(Desktop.Owner(channel.Window)!=channel.Pid) return false;
+                var guard=WindowGuard.Capture(channel.Window,channel.Pid);
+                if(guard!=null)
+                {
+                    if(Desktop.Owner(channel.Window)!=channel.Pid || !e.Current.IsEnabled || On(e)==desired) return false;
+                    guard.Watch();
+                }
+            }
+            if(toggle) ((TogglePattern)p).Toggle();
+            else ((InvokePattern)p).Invoke();
             return true;
         }
     }

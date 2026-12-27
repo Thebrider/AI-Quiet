@@ -40,6 +40,16 @@ Right-click the waveform in the tray for the last result, **Check apps**, **Herm
 | Two supported apps are dictating | Waits for the last detected recording to end. |
 | Discord restarts, disconnects or its controls disappear | Avoids an unconfirmed restore. Check the headphones manually. |
 
+## When Discord is minimized
+
+Starting with 1.4.1, minimize the main window to the taskbar without extra setup. On Phoenix, AI Quiet requests a fresh view of the voice controls while the window stays minimized. On Phoenix and Classic, if Discord opens itself right after a toggle, AI Quiet tries to minimize it again. New user input or switching to another app cancels that attempt.
+
+In 1.4.2, when Phoenix is open in the background, AI Quiet verifies the button position twice and sends the press directly to its window without moving the pointer. Classic and minimized windows use Windows accessibility actions. If Discord takes focus, AI Quiet tries to return focus to the previous window.
+
+A brief flash or focus change is possible. AI Quiet warns if playback returns but the microphone stays muted. If the connection or controls change, check Discord manually. Closing Discord to the tray can hide its controls from Windows.
+
+Tested on a live Phoenix call and simulated Classic windows.
+
 ## Watching a full-screen stream
 
 Discord Phoenix hides the Deafen button in full screen. AI Quiet mutes the mic using the stream toolbar and silences Discord playback through the Windows volume mixer. The headphones icon stays unchanged. Other apps keep playing. If your mic was muted to begin with, it stays muted.

@@ -32,11 +32,18 @@ namespace AIQuiet
         {
             long start = Desktop.Now;
             bool rebind=false;
+            int frame=0;
             do
             {
                 Thread.Sleep(rebind ? 55 : 20);
                 try
                 {
+                    if (c.Suspended && frame<2 && Desktop.Now-start>=(frame==0 ? 75 : 470))
+                    {
+                        frame++;
+                        c.SyncPanel();
+                        rebind=true;
+                    }
                     if (c.Refresh(rebind))
                     {
                         if (!c.Connected || identity!=c.Identity) return false;
@@ -45,7 +52,26 @@ namespace AIQuiet
                 }
                 catch (Exception) { /* A transient UIA failure is not a state change. */ }
                 rebind=true;
-            } while (Desktop.Now-start < 1450);
+            } while (Desktop.Now-start < 2200);
+            return false;
+        }
+        // A minimized panel may temporarily stop exposing its controls. Retry
+        // reads only, never follow a different window, connection or panel.
+        bool RestoreSnapshot()
+        {
+            if(!call.SyncPanel()) return false;
+            long start=Desktop.Now;
+            do
+            {
+                if (Desktop.Owner(call.Window)!=call.Pid) return false;
+                try
+                {
+                    if (call.Refresh(true))
+                        return call.Connected && identity==call.Identity;
+                }
+                catch (Exception) { }
+                Thread.Sleep(100);
+            } while (Desktop.Now-start < 1800);
             return false;
         }
         void StartStream()
@@ -54,7 +80,7 @@ namespace AIQuiet
             micChanged=false;
             if (!wasMuted)
             {
-                if (!Channel.Set(call.Mic,true) || !WaitFor(call,true))
+                if (!call.Change(call.Mic,true) || !WaitFor(call,true))
                 {
                     Drop(Ui.Text("Check the stream microphone","Проверь микрофон на стриме"),true);
                     return;
@@ -88,12 +114,12 @@ namespace AIQuiet
             bool restored=RestoreOutput();
             if (micChanged)
             {
-                if (!call.Refresh(true) || !call.Connected || identity!=call.Identity)
+                if (!RestoreSnapshot())
                 {
                     Drop(Ui.Text("Stream changed. Check the mic.","Стрим изменился. Проверь микрофон."),true);
                     return;
                 }
-                if (Channel.On(call.Mic) && (!Channel.Set(call.Mic,false) || !WaitFor(call,false)))
+                if (Channel.On(call.Mic) && (!call.Change(call.Mic,false) || !WaitFor(call,false)))
                 {
                     Drop(Ui.Text("Check the mic button in Discord","Проверь микрофон в Discord"),true);
                     return;
@@ -123,13 +149,15 @@ namespace AIQuiet
             try
             {
                 if (call==null) {Drop(Ui.Text("Discord voice panel unavailable","Панель Discord недоступна"),true);return;}
+                if (call.Suspended && (!call.SyncPanel() || !call.Refresh(true)))
+                {Drop(Ui.Text("Could not check minimized Discord","Не удалось проверить свёрнутый Discord"),true);return;}
                 if (!call.Connected) {Drop(Ui.Text("Not in a voice channel","Вне канала"),false);return;}
                 identity=call.Identity;
                 if (call.Stream) {StartStream();return;}
                 if (Channel.On(call.Deaf)) {Drop(Ui.Text("Already deafened","Звук уже отключён"),false);return;}
                 wasMuted=Channel.On(call.Mic);
-                if (!Channel.Set(call.Deaf,true)) {Drop(Ui.Text("Deafen control unavailable","Переключатель недоступен"),true);return;}
-                if (!WaitFor(call,true)) {Drop(Ui.Text("Could not confirm deafen. Check Discord.","Не удалось подтвердить отключение"),true);return;}
+                if (!call.Change(call.Deaf,true)) {Drop(Ui.Text("Deafen control unavailable","Переключатель недоступен"),true);return;}
+                if (!WaitFor(call,true)) {Drop(Ui.Text("Deafen unconfirmed. Check Discord manually.","Отключение не подтверждено. Проверь Discord вручную."),true);return;}
                 Owns=true;
                 Result=Ui.Text("Discord deafened","Discord заглушён");
             }
@@ -154,30 +182,27 @@ namespace AIQuiet
             try
             {
                 if (call.Stream) {EndStream();return;}
-                bool readable=false;
-                for (int i=0; i<5 && !readable; i++)
-                {
-                    if (i>0) Thread.Sleep(110);
-                    try { readable=call.Refresh(true); } catch (Exception) {}
-                }
-                if (!readable || !call.Connected || identity!=call.Identity)
-                { Drop(Ui.Text("Call changed. Check your audio.","Проверь звук после смены канала"),true);return; }
+                if (!RestoreSnapshot())
+                { Drop(Ui.Text("Could not verify the call. Check Discord audio.","Не удалось проверить звонок. Проверь звук в Discord."),true);return; }
                 if (!Channel.On(call.Stream ? call.Mic : call.Deaf)) {Drop(Ui.Text("Manual change detected","Звук изменён вручную"),false);return;}
                 Owns=false;
-                if (!Channel.Set(call.Deaf,false) || !WaitFor(call,false))
+                if (!call.Change(call.Deaf,false) || !WaitFor(call,false))
                 { Drop(Ui.Text("Check the deafen button in Discord","Проверь наушники в Discord"),true);return; }
                 // Discord normally preserves the manual mute itself. Never issue an
                 // unmute command for the microphone, even if a mute remains on.
-                if (wasMuted)
+                if (wasMuted || Channel.On(call.Mic))
                 {
-                    Thread.Sleep(90);
-                    if (!call.Refresh(true) || identity!=call.Identity || Channel.On(call.Deaf))
+                    Thread.Sleep(wasMuted ? 90 : 300);
+                    if (!RestoreSnapshot() || Channel.On(call.Deaf))
                     {Drop(Ui.Text("Check the mic button in Discord","Проверь микрофон в Discord"),true);return;}
-                    if (!Channel.On(call.Mic))
+                    bool muted=Channel.On(call.Mic);
+                    if (!wasMuted && muted)
+                    {Drop(Ui.Text("Audio restored. Mic still muted","Звук вернулся. Микрофон выключен"),true);return;}
+                    if (wasMuted && !muted)
                     {
-                        Channel.Set(call.Mic,true);
+                        call.Change(call.Mic,true);
                         Thread.Sleep(100);
-                        if (!call.Refresh(true) || call.Identity!=identity || !Channel.On(call.Mic)) {Drop(Ui.Text("Check the mic button in Discord","Проверь микрофон в Discord"),true);return;}
+                        if (!RestoreSnapshot() || !Channel.On(call.Mic)) {Drop(Ui.Text("Check the mic button in Discord","Проверь микрофон в Discord"),true);return;}
                     }
                 }
                 Result=wasMuted ? Ui.Text("Microphone stayed muted","Микрофон остался выключен") : Ui.Text("Audio restored","Звук восстановлен");

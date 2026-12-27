@@ -12,7 +12,7 @@ using System.Reflection;
 [assembly: AssemblyTitle("AI Quiet")]
 [assembly: AssemblyDescription("Automatically deafen Discord during dictation in Codex and Hermes Desktop")]
 [assembly: AssemblyProduct("AI Quiet")]
-[assembly: AssemblyVersion("1.4.0.0")]
+[assembly: AssemblyVersion("1.4.2.0")]
 
 namespace AIQuiet
 {

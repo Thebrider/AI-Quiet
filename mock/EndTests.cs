@@ -10,11 +10,43 @@ class EndTests {
    PathTests();
    HermesTests();
    RenderTests();
+   FrameTests();
+   Check(PanelPress.Inside(281,815,1600,852,32,32));
+   Check(!PanelPress.Inside(281,-5,0,0,32,32));
+   Check(!PanelPress.Inside(-1,815,1600,852,32,32));
+   Check(!PanelPress.Inside(1600,815,1600,852,32,32));
+   Check(!PanelPress.Inside(140,106,800,600,0,20));
+   Check(!PanelPress.Inside(140,106,800,600,400,400));
+   Check(!PanelPress.Inside(34000,106,40000,400,16,16));
+   Console.WriteLine("Panel hit tests passed: 7");
+   Check(WindowGuard.Allowed(true,true,true,true,15));
+   Check(!WindowGuard.Allowed(false,true,true,true,0));
+   Check(!WindowGuard.Allowed(true,false,true,true,0));
+   Check(!WindowGuard.Allowed(true,true,false,true,0));
+   Check(!WindowGuard.Allowed(true,true,true,false,0));
+   Check(!WindowGuard.Allowed(true,true,true,true,400));
+   Console.WriteLine("Window guard tests passed: 6");
    return 0;
   } catch(Exception error) {
    Console.Error.WriteLine("FAIL: "+error);
    return 1;
   }
+ }
+ static void FrameTests(){
+  int before=ok;
+  string sent="";
+  bool minimized=false;
+  Func<uint,int,bool> send=(msg,value)=>{sent+=msg+"."+value+" ";return true;};
+  Check(!PhoenixFrame.Refresh(()=>minimized,send) && sent=="");
+  minimized=true;
+  Check(PhoenixFrame.Refresh(()=>minimized,send) && sent=="5.0 15.0 5.1 ");
+  sent="";
+  Check(!PhoenixFrame.Refresh(()=>minimized,(msg,value)=>{send(msg,value);return false;}) && sent=="5.0 ");
+  sent="";
+  Check(!PhoenixFrame.Refresh(()=>minimized,(msg,value)=>{send(msg,value);return msg!=15;}) && sent=="5.0 15.0 5.1 ");
+  sent="";
+  Check(!PhoenixFrame.Refresh(()=>minimized,(msg,value)=>{minimized=false;return send(msg,value);}) && sent=="5.0 ");
+  Console.WriteLine("Minimized frame tests passed: "+(ok-before));
  }
  static void CompletionTests(){
   var c=new Completion();
